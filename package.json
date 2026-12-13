@@ -1,6 +1,6 @@
 {
   "name": "axa-chat",
-  "version": "2.1.99",
+  "version": "2.1.100",
   "private": true,
   "description": "AXA Chat — multi-provider support",
   "type": "module",
