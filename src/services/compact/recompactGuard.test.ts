@@ -1,23 +1,19 @@
 import { expect, test } from 'bun:test'
-import {
-  isRecompactingTooSoon,
-  MIN_TURNS_BETWEEN_AUTOCOMPACTS,
-} from './recompactGuard.js'
+import { isCompactionFutile, MIN_COMPACTABLE_FRACTION } from './recompactGuard.js'
 
-test('never compacted: allowed', () => {
-  expect(isRecompactingTooSoon(undefined)).toBe(false)
-  expect(isRecompactingTooSoon({ compacted: false, turnCounter: 0 })).toBe(false)
+const THRESHOLD = 380_000
+
+test('tiny conversation over the threshold: overhead is the cause, compaction is futile', () => {
+  expect(isCompactionFutile(4_000, THRESHOLD)).toBe(true)
+  expect(isCompactionFutile(0, THRESHOLD)).toBe(true)
 })
 
-test('compacted just now or a few turns ago: blocked', () => {
-  expect(isRecompactingTooSoon({ compacted: true, turnCounter: 0 })).toBe(true)
-  expect(
-    isRecompactingTooSoon({ compacted: true, turnCounter: MIN_TURNS_BETWEEN_AUTOCOMPACTS - 1 }),
-  ).toBe(true)
+test('large conversation (e.g. big tool results refilled it): compaction is allowed', () => {
+  expect(isCompactionFutile(300_000, THRESHOLD)).toBe(false)
+  expect(isCompactionFutile(THRESHOLD, THRESHOLD)).toBe(false)
 })
 
-test('enough turns since the last compaction: allowed again', () => {
-  expect(
-    isRecompactingTooSoon({ compacted: true, turnCounter: MIN_TURNS_BETWEEN_AUTOCOMPACTS }),
-  ).toBe(false)
+test('boundary: exactly the minimum fraction is compactable', () => {
+  expect(isCompactionFutile(THRESHOLD * MIN_COMPACTABLE_FRACTION, THRESHOLD)).toBe(false)
+  expect(isCompactionFutile(THRESHOLD * MIN_COMPACTABLE_FRACTION - 1, THRESHOLD)).toBe(true)
 })
