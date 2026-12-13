@@ -299,12 +299,13 @@ export async function autoCompactIfNeeded(
     return { type: 'skipped' }
   }
 
-  // Loop breaker (see recompactGuard.ts): over the threshold with tiny messages
-  // means fixed overhead; a summary call cannot fix that.
+  // Loop breaker (see recompactGuard.ts): when fixed overhead alone keeps the
+  // request over the threshold, a summary call cannot fix it.
   const messageTokens = roughTokenCountEstimationForMessages(messages)
-  if (isCompactionFutile(messageTokens, getAutoCompactThreshold(model))) {
+  const requestTokens = tokenCountWithEstimation(messages) - (snipTokensFreed ?? 0)
+  if (isCompactionFutile(requestTokens, messageTokens, getAutoCompactThreshold(model))) {
     logForDebugging(
-      `autocompact: skipped, over threshold with only ~${messageTokens} tokens of messages (fixed overhead too large; trim tools/MCP)`,
+      `autocompact: skipped, fixed overhead ~${requestTokens - messageTokens} tokens keeps the request over the threshold (trim tools/MCP)`,
       { level: 'warn' },
     )
     return { type: 'skipped' }

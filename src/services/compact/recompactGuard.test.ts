@@ -1,19 +1,22 @@
 import { expect, test } from 'bun:test'
-import { isCompactionFutile, MIN_COMPACTABLE_FRACTION } from './recompactGuard.js'
+import { isCompactionFutile } from './recompactGuard.js'
 
-const THRESHOLD = 380_000
-
-test('tiny conversation over the threshold: overhead is the cause, compaction is futile', () => {
-  expect(isCompactionFutile(4_000, THRESHOLD)).toBe(true)
-  expect(isCompactionFutile(0, THRESHOLD)).toBe(true)
+test('observed loop: 381k request, 4k of messages, ~370k threshold -> futile', () => {
+  expect(isCompactionFutile(381_000, 4_000, 370_000)).toBe(true)
 })
 
-test('large conversation (e.g. big tool results refilled it): compaction is allowed', () => {
-  expect(isCompactionFutile(300_000, THRESHOLD)).toBe(false)
-  expect(isCompactionFutile(THRESHOLD, THRESHOLD)).toBe(false)
+test('overhead just under the threshold but a summary tips it over -> futile', () => {
+  expect(isCompactionFutile(364_000, 4_000, 368_000)).toBe(true)
 })
 
-test('boundary: exactly the minimum fraction is compactable', () => {
-  expect(isCompactionFutile(THRESHOLD * MIN_COMPACTABLE_FRACTION, THRESHOLD)).toBe(false)
-  expect(isCompactionFutile(THRESHOLD * MIN_COMPACTABLE_FRACTION - 1, THRESHOLD)).toBe(true)
+test('regression (review): 150k overhead + 30k messages, 167k threshold -> recoverable', () => {
+  expect(isCompactionFutile(180_000, 30_000, 167_000)).toBe(false)
+})
+
+test('conversation filled the context (big tool results): compaction allowed', () => {
+  expect(isCompactionFutile(400_000, 300_000, 367_000)).toBe(false)
+})
+
+test('messages estimate larger than the request (estimation error): not futile', () => {
+  expect(isCompactionFutile(100_000, 120_000, 367_000)).toBe(false)
 })
