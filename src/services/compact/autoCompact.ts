@@ -24,6 +24,7 @@ import {
 } from './compact.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
 import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
+import { isRecompactingTooSoon } from './recompactGuard.js'
 
 // Reserve this many tokens for output during compaction
 // Based on p99.99 of compact summary output being 17,387 tokens.
@@ -294,6 +295,15 @@ export async function autoCompactIfNeeded(
   )
 
   if (!shouldCompact) {
+    return { type: 'skipped' }
+  }
+
+  // Loop breaker (see recompactGuard.ts). Reactive compact still covers 413s.
+  if (isRecompactingTooSoon(tracking)) {
+    logForDebugging(
+      `autocompact: skipped, still over threshold ${tracking?.turnCounter} turns after the last compaction (fixed overhead too large; run /compact or trim tools/MCP)`,
+      { level: 'warn' },
+    )
     return { type: 'skipped' }
   }
 
