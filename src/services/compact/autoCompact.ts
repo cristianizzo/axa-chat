@@ -12,6 +12,7 @@ import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
+import { roughTokenCountEstimationForMessages } from '../tokenEstimation.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import { getMaxOutputTokensForModel } from '../api/claude.js'
 import { notifyCompaction } from '../api/promptCacheBreakDetection.js'
@@ -24,6 +25,7 @@ import {
 } from './compact.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
 import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
+import { isCompactionFutile } from './recompactGuard.js'
 
 // Reserve this many tokens for output during compaction
 // Based on p99.99 of compact summary output being 17,387 tokens.
@@ -294,6 +296,18 @@ export async function autoCompactIfNeeded(
   )
 
   if (!shouldCompact) {
+    return { type: 'skipped' }
+  }
+
+  // Loop breaker (see recompactGuard.ts): when fixed overhead alone keeps the
+  // request over the threshold, a summary call cannot fix it.
+  const messageTokens = roughTokenCountEstimationForMessages(messages)
+  const requestTokens = tokenCountWithEstimation(messages) - (snipTokensFreed ?? 0)
+  if (isCompactionFutile(requestTokens, messageTokens, getAutoCompactThreshold(model))) {
+    logForDebugging(
+      `autocompact: skipped, fixed overhead ~${requestTokens - messageTokens} tokens keeps the request over the threshold (trim tools/MCP)`,
+      { level: 'warn' },
+    )
     return { type: 'skipped' }
   }
 
