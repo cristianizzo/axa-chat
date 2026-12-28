@@ -4,6 +4,7 @@ import { getAWSRegion, isEnvTruthy } from '../envUtils.js'
 import { logError } from '../log.js'
 import { getAWSClientProxyConfig } from '../proxy.js'
 import {
+  clearInferenceProfileBackingModels,
   inferenceProfileKey,
   isApplicationInferenceProfile,
   recordInferenceProfileBackingModel,
@@ -168,7 +169,50 @@ export async function createBedrockRuntimeClient() {
   return new BedrockRuntimeClient(clientConfig)
 }
 
-export const getInferenceProfileBackingModel = memoize(async function (
+/**
+ * How long a failed GetInferenceProfile lookup is remembered before the next
+ * request may try again. Long enough that a profile which never resolves
+ * (deleted, no permission) does not put a network call in front of every
+ * request; short enough that a transient failure (expired SSO session,
+ * throttling, a network blip) costs a few requests, not the session.
+ */
+export const INFERENCE_PROFILE_RETRY_MS = 60_000
+
+// A successful lookup is cached for the life of the process: a profile's
+// backing model does not change under a running session. A failed one (null)
+// is cached until `retryAt`. The promise is stored, so concurrent callers share
+// one lookup.
+const inferenceProfileLookups = new Map<
+  string,
+  { result: Promise<string | null>; retryAt?: number }
+>()
+
+export function getInferenceProfileBackingModel(
+  profileId: string,
+): Promise<string | null> {
+  const cached = inferenceProfileLookups.get(profileId)
+  if (cached && (cached.retryAt === undefined || Date.now() < cached.retryAt)) {
+    return cached.result
+  }
+  const entry: { result: Promise<string | null>; retryAt?: number } = {
+    result: lookUpInferenceProfileBackingModel(profileId),
+  }
+  inferenceProfileLookups.set(profileId, entry)
+  void entry.result.then(backingModel => {
+    if (backingModel === null) {
+      entry.retryAt = Date.now() + INFERENCE_PROFILE_RETRY_MS
+    }
+  })
+  return entry.result
+}
+
+/** Test hook: forget every lookup and every recorded resolution. */
+export function resetInferenceProfileLookupsForTesting(): void {
+  inferenceProfileLookups.clear()
+  clearInferenceProfileBackingModels()
+}
+
+async function lookUpInferenceProfileBackingModel(
   profileId: string,
 ): Promise<string | null> {
   try {
@@ -208,7 +252,7 @@ export const getInferenceProfileBackingModel = memoize(async function (
     logError(error as Error)
     return null
   }
-})
+}
 
 /**
  * Resolve the model a Bedrock request will actually run on, before anything
@@ -218,10 +262,13 @@ export const getInferenceProfileBackingModel = memoize(async function (
  * registry lookup on the request path (thinking, temperature, tool_choice,
  * effort, betas) sees the real model.
  *
- * One GetInferenceProfile call per profile per process: the lookup is
- * memoized, including a failed lookup (null). On failure the model string is
- * returned unchanged and callers behave as they did before this existed. Any
- * other model, or any other provider, returns immediately with no I/O.
+ * A resolved profile is looked up once per process. A failed lookup is
+ * remembered for INFERENCE_PROFILE_RETRY_MS and then retried by the next
+ * request, so a transient failure does not pin the session to the unresolved
+ * behaviour and a permanent one costs at most one call per interval. On
+ * failure the model string is returned unchanged and callers behave as they
+ * did before this existed; nothing throws. Any other model, or any other
+ * provider, returns immediately with no I/O.
  */
 export async function resolveBedrockRequestModel(
   model: string,

@@ -7,7 +7,7 @@
  * it, and per-model request rules (thinking type, temperature, forced
  * tool_choice, effort, betas) fall back to defaults that can 400 on the model
  * actually behind the profile. Resolving the profile is a network call
- * (GetInferenceProfile, memoized in bedrock.ts); the registry lookups are
+ * (GetInferenceProfile, cached in bedrock.ts); the registry lookups are
  * synchronous. This map bridges the two: bedrock.ts records each successful
  * resolution here, and getCanonicalName consults it.
  *
@@ -35,6 +35,11 @@ export function recordInferenceProfileBackingModel(
   backingModel: string,
 ): void {
   backingModels.set(inferenceProfileKey(profile), backingModel)
+}
+
+/** Test hook, reached through resetInferenceProfileLookupsForTesting. */
+export function clearInferenceProfileBackingModels(): void {
+  backingModels.clear()
 }
 
 /**

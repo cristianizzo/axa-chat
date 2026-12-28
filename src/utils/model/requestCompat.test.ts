@@ -1,4 +1,11 @@
-import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import {
+  afterAll,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from 'bun:test'
 import { mkdtempSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -18,7 +25,46 @@ import { join } from 'path'
  * a live session), and bare mode with a fake API key so the client never reads
  * the keychain or refreshes an OAuth token. The network is replaced by a fetch
  * that records the request body.
+ *
+ * bun test runs every file in one process, so everything this file changes in
+ * process.env is put back to its value from before the file loaded (restored,
+ * not deleted) in afterAll. Without that, the Bedrock tests below left
+ * CLAUDE_CODE_USE_BEDROCK set and later files resolved models for Bedrock.
  */
+const ENV_KEYS = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+  'ANTHROPIC_BEDROCK_BASE_URL',
+  'AWS_REGION',
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'CLAUDE_CODE_TEST_FIXTURES_ROOT',
+  'CLAUDE_CODE_DISABLE_THINKING',
+  'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
+  'CLAUDE_CODE_EFFORT_LEVEL',
+  'USER_TYPE',
+]
+const FILE_ENV_KEYS = [
+  ...ENV_KEYS,
+  'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_SIMPLE',
+  'ANTHROPIC_API_KEY',
+]
+type EnvSnapshot = Record<string, string | undefined>
+function snapshotEnv(keys: readonly string[]): EnvSnapshot {
+  return Object.fromEntries(keys.map(k => [k, process.env[k]]))
+}
+function restoreEnv(snapshot: EnvSnapshot): void {
+  for (const [k, v] of Object.entries(snapshot)) {
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+}
+const ENV_BEFORE_FILE = snapshotEnv(FILE_ENV_KEYS)
+const HAD_MACRO = 'MACRO' in globalThis
+
 process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'axa-reqcompat-'))
 process.env.CLAUDE_CODE_SIMPLE = '1'
 process.env.ANTHROPIC_API_KEY = 'sk-ant-test-not-a-key'
@@ -46,24 +92,17 @@ const { queryModelWithoutStreaming } = await import(
   '../../services/api/claude.js'
 )
 const { asSystemPrompt } = await import('../systemPromptType.js')
-const { countMessagesTokensWithAPI } = await import(
-  '../../services/tokenEstimation.js'
-)
-
-const ENV_KEYS = [
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_VERTEX',
-  'CLAUDE_CODE_USE_FOUNDRY',
-  'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
-  'ANTHROPIC_BEDROCK_BASE_URL',
-  'AWS_REGION',
-  'ANTHROPIC_MODEL',
-  'CLAUDE_CODE_TEST_FIXTURES_ROOT',
-  'CLAUDE_CODE_DISABLE_THINKING',
-  'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
-  'CLAUDE_CODE_EFFORT_LEVEL',
-  'USER_TYPE',
-]
+const { countMessagesTokensWithAPI, countTokensViaHaikuFallback } =
+  await import('../../services/tokenEstimation.js')
+const {
+  INFERENCE_PROFILE_RETRY_MS,
+  resetInferenceProfileLookupsForTesting,
+  resolveBedrockRequestModel,
+} = await import('./bedrock.js')
+const { toolToAPISchema } = await import('../api.js')
+const { clearToolSchemaCache } = await import('../toolSchemaCache.js')
+const { getGlobalConfig, saveGlobalConfig } = await import('../config.js')
+const { z } = await import('zod/v4')
 
 const realFetch = globalThis.fetch
 let sentBodies: Array<Record<string, unknown>> = []
@@ -150,6 +189,12 @@ beforeEach(() => {
 
 afterAll(() => {
   globalThis.fetch = realFetch
+  restoreEnv(ENV_BEFORE_FILE)
+  if (!HAD_MACRO) delete (globalThis as { MACRO?: unknown }).MACRO
+  // Profile resolutions are process-wide; a later file must not inherit the
+  // backing models (or the failed lookups) this file's stub server produced.
+  resetInferenceProfileLookupsForTesting()
+  clearToolSchemaCache()
 })
 
 // "Claude 4.7 and later models" — every registered model at or past 4.7.
@@ -581,6 +626,7 @@ describe('Bedrock token count with an application inference profile', () => {
         return new Response('unexpected', { status: 404 })
       },
     })
+    const envBefore = snapshotEnv(ENV_KEYS)
     try {
       process.env.CLAUDE_CODE_USE_BEDROCK = '1'
       process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH = '1'
@@ -606,6 +652,7 @@ describe('Bedrock token count with an application inference profile', () => {
       )
       return { tokens, countBodies, countedModelIds }
     } finally {
+      restoreEnv(envBefore)
       server.stop(true)
     }
   }
@@ -642,7 +689,7 @@ describe('Bedrock token count with an application inference profile', () => {
  * A local server answers GetInferenceProfile (the AWS SDK control-plane
  * client, which does not go through fetch) and counts the lookups; the
  * Messages request itself goes through the capturing fetch. Each test uses its
- * own profile ID, because the lookup is memoized per process on purpose.
+ * own profile ID, because a resolved lookup is cached per process on purpose.
  */
 describe('Bedrock application inference profile on the request path', () => {
   type Stub = { lookups: string[]; arn: (id: string) => string }
@@ -680,6 +727,9 @@ describe('Bedrock application inference profile on the request path', () => {
         return new Response('unexpected', { status: 404 })
       },
     })
+    // Snapshot every key a test body may also set (ANTHROPIC_MODEL,
+    // DISABLE_ADAPTIVE, ...), not just the four set here.
+    const envBefore = snapshotEnv(ENV_KEYS)
     try {
       process.env.CLAUDE_CODE_USE_BEDROCK = '1'
       process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH = '1'
@@ -691,6 +741,7 @@ describe('Bedrock application inference profile on the request path', () => {
           `arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/${id}`,
       })
     } finally {
+      restoreEnv(envBefore)
       server.stop(true)
     }
   }
@@ -838,18 +889,118 @@ describe('Bedrock application inference profile on the request path', () => {
     )
   })
 
-  test('a failed lookup falls back to the unresolved behaviour without throwing', async () => {
-    await withProfileStub({ brokenprofile: null }, async ({ arn, lookups }) => {
-      const body = await sideRequest(arn('brokenprofile'))
+  test('a failed lookup falls back without throwing, and is retried after the retry interval', async () => {
+    const backing: Record<string, string | null> = { flakyprofile: null }
+    await withProfileStub(backing, async ({ arn, lookups }) => {
+      const body = await sideRequest(arn('flakyprofile'))
       // Unregistered model string: the request goes out as it did before.
       expect(body.temperature).toBe(0)
       expect(body.tool_choice).toEqual({
         type: 'tool',
         name: 'explain_command',
       })
-      // The failure is memoized too, so it is not retried every request.
-      await sideRequest(arn('brokenprofile'))
-      expect(lookups).toEqual(['brokenprofile'])
+      // Inside the retry interval a failing profile costs no further call.
+      await sideRequest(arn('flakyprofile'))
+      expect(lookups).toEqual(['flakyprofile'])
+
+      // The failure was transient (an expired SSO session, throttling): the
+      // profile now resolves, and once the interval has passed the next
+      // request looks it up again and gets the backing model's rules.
+      backing.flakyprofile = 'anthropic.claude-opus-5-6'
+      setSystemTime(new Date(Date.now() + INFERENCE_PROFILE_RETRY_MS + 1_000))
+      try {
+        const after = await sideRequest(arn('flakyprofile'))
+        expect(lookups).toEqual(['flakyprofile', 'flakyprofile'])
+        expect('temperature' in after).toBe(false)
+        expect(after.tool_choice).toEqual({ type: 'auto' })
+        // Resolved now, so cached for good: no third call.
+        await sideRequest(arn('flakyprofile'))
+        expect(lookups).toHaveLength(2)
+      } finally {
+        setSystemTime()
+      }
     })
   })
+
+  // countTokensViaHaikuFallback picks its own model (Sonnet on Bedrock when
+  // the messages carry thinking), so it resolves that model's profile itself.
+  test.each([
+    ['opus56fallback', 'anthropic.claude-opus-5-6', 'adaptive'],
+    // Control: a backing model that accepts a budget keeps one.
+    ['opus46fallback', 'anthropic.claude-opus-4-6-v1:0', 'enabled'],
+  ] as const)(
+    'count_tokens fallback: %s (%s) counts with %s thinking',
+    async (id, backingModel, type) => {
+      await withProfileStub({ [id]: backingModel }, async ({ arn }) => {
+        process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = arn(id)
+        installCapturingFetch('ok')
+        await countTokensViaHaikuFallback(
+          [
+            { role: 'user', content: 'hi' },
+            {
+              role: 'assistant',
+              content: [
+                { type: 'thinking', thinking: 'hm', signature: 'sig' },
+                { type: 'text', text: 'hello' },
+              ],
+            },
+            { role: 'user', content: 'again' },
+          ],
+          [],
+        )
+        expect(sentBodies).toHaveLength(1)
+        expect((sentBodies[0]!.thinking as { type: string }).type).toBe(type)
+      })
+    },
+  )
+
+  // The tool-schema cache is session-scoped. A strict tool rendered against
+  // an unresolved profile (e.g. by /context before the first request) must not
+  // pin `strict` off once the profile resolves.
+  test.each([
+    ['opus56strict', 'anthropic.claude-opus-5-6', true],
+    // Control: a backing model without structured outputs never gets strict.
+    ['haiku35strict', 'anthropic.claude-3-5-haiku-20241022-v1:0', false],
+  ] as const)(
+    'tool schema: %s (%s) strict=%p after the profile resolves',
+    async (id, backingModel, strict) => {
+      const overridesBefore = getGlobalConfig().growthBookOverrides
+      clearToolSchemaCache()
+      try {
+        await withProfileStub({ [id]: backingModel }, async ({ arn }) => {
+          // tengu_tool_pear on, through the documented config override.
+          process.env.USER_TYPE = 'ant'
+          saveGlobalConfig(c => ({
+            ...c,
+            growthBookOverrides: {
+              ...c.growthBookOverrides,
+              tengu_tool_pear: true,
+            },
+          }))
+          const tool = {
+            name: `StrictProbe_${id}`,
+            strict: true,
+            inputSchema: z.object({ a: z.string() }),
+            prompt: async () => 'probe',
+          } as never
+          const options = {
+            getToolPermissionContext: async () =>
+              getEmptyToolPermissionContext(),
+            tools: [],
+            agents: [],
+            model: arn(id),
+          } as never
+          const early = await toolToAPISchema(tool, options)
+          expect('strict' in early).toBe(false)
+
+          await resolveBedrockRequestModel(arn(id))
+          const later = await toolToAPISchema(tool, options)
+          expect('strict' in later).toBe(strict)
+        })
+      } finally {
+        saveGlobalConfig(c => ({ ...c, growthBookOverrides: overridesBefore }))
+        clearToolSchemaCache()
+      }
+    },
+  )
 })

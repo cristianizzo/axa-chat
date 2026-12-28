@@ -294,6 +294,9 @@ export async function countTokensViaHaikuFallback(
     isVertexGlobalEndpoint || isBedrockWithThinking || isVertexWithThinking
       ? getDefaultSonnetModel()
       : getSmallFastModel()
+  // Resolve an application inference profile before the betas and the
+  // thinking parameter are chosen from the model string.
+  await resolveBedrockRequestModel(model)
   const anthropic = await getAnthropicClient({
     maxRetries: 1,
     model,
