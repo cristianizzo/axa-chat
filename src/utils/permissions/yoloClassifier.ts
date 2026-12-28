@@ -28,6 +28,7 @@ import { errorMessage } from '../errors.js'
 import { lazySchema } from '../lazySchema.js'
 import { extractTextContent } from '../messages.js'
 import { resolveAntModel } from '../model/antModels.js'
+import { resolveBedrockRequestModel } from '../model/bedrock.js'
 import { getCanonicalName, getMainLoopModel } from '../model/model.js'
 import { isAlwaysOnThinkingModel } from '../model/registry.js'
 import { rejectsForcedToolUse } from '../model/requestCompat.js'
@@ -1128,7 +1129,9 @@ export async function classifyYoloAction(
   // and Sonnet 5.5+, Fable and Mythos 5.1+). sideQuery would downgrade that
   // to `auto`, which cannot guarantee the verdict tool is called; the XML
   // path asks for a text verdict instead, needs no tool_choice at all, and
-  // already blocks on any reply it cannot parse.
+  // already blocks on any reply it cannot parse. A Bedrock application
+  // inference profile is resolved first so this check sees its backing model.
+  await resolveBedrockRequestModel(model)
   if (isTwoStageClassifierEnabled() || rejectsForcedToolUse(model)) {
     return classifyYoloActionXml(
       prefixMessages,

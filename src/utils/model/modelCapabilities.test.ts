@@ -15,7 +15,14 @@ import { join } from 'path'
  *   "Default effort level": Opus 5.6, Opus 5.5, Sonnet 5.6 and Haiku 5.5
  *   default to medium; every other model that supports effort, to high.
  * - build-with-claude/structured-outputs, "Availability": every model. JSON
- *   outputs (`output_config.format`) and strict tool use need no beta header.
+ *   outputs (`output_config.format`) and strict tool use need no beta header,
+ *   and both are stable on the Claude API, Amazon Bedrock, Google Cloud and
+ *   Microsoft Foundry.
+ * - build-with-claude/effort: the supported models include Opus 4.5 but not
+ *   Haiku 4.5 or Sonnet 4.5.
+ * - build-with-claude/extended-thinking, "Thinking types by model": which
+ *   models answer `{type: 'enabled'}` with extended thinking and which with a
+ *   400; Mythos Preview rejects `disabled` but accepts `enabled`.
  *
  * Hermetic setup as in requestCompat.test.ts: a throwaway CLAUDE_CONFIG_DIR
  * (a write to the real config hijacks a live session), bare mode with a fake
@@ -34,12 +41,17 @@ const { setActiveAuthProviderForSession } = await import(
 )
 const { findFirstMatch } = await import('./bedrock.js')
 const { ALL_MODEL_CONFIGS } = await import('./configs.js')
-const { MODEL_REGISTRY } = await import('./registry.js')
+const { MODEL_REGISTRY, acceptsBudgetThinking, isAlwaysOnThinkingModel } =
+  await import('./registry.js')
 const {
+  modelSupportsEffort,
   modelSupportsMaxEffort,
   resolveAppliedEffort,
   getApiDefaultEffortLevel,
+  getDefaultEffortForModel,
+  getModelDefaultEffortLevel,
 } = await import('../effort.js')
+const { isUltrathinkEnabled } = await import('../thinking.js')
 const { modelSupportsStructuredOutputs, modelSendsStructuredOutputsBetaHeader } =
   await import('../betas.js')
 const { STRUCTURED_OUTPUTS_BETA_HEADER } = await import(
@@ -48,7 +60,16 @@ const { STRUCTURED_OUTPUTS_BETA_HEADER } = await import(
 const { sideQuery } = await import('../sideQuery.js')
 const { setFlagSettingsInline } = await import('../../bootstrap/state.js')
 const { resetSettingsCache } = await import('../settings/settingsCache.js')
-const { getCanonicalName } = await import('./model.js')
+const { getCanonicalName, getPublicModelDisplayName, parseUserSpecifiedModel } =
+  await import('./model.js')
+const { getModelCosts, getModelPricingString } = await import('../modelCost.js')
+const { hasUnknownModelCost, resetCostState } = await import(
+  '../../bootstrap/state.js'
+)
+const { ALL_PROVIDERS } = await import('../../config/providers/index.js')
+const { tokenCountThinkingParam } = await import(
+  '../../services/tokenEstimation.js'
+)
 const { resolveRequestTemperature, rejectsForcedToolUse } = await import(
   './requestCompat.js'
 )
@@ -156,6 +177,7 @@ const MAX_EFFORT = [
   'claude-mythos-5',
   'claude-mythos-5-1',
   'claude-mythos-5-2',
+  'claude-mythos-preview',
 ]
 const NO_MAX_EFFORT = ['claude-opus-4-5', 'claude-sonnet-4-5', 'claude-haiku-4-5']
 
@@ -187,8 +209,154 @@ describe('API default effort', () => {
     ['claude-sonnet-5-5', 'high'],
     ['claude-fable-5-2', 'high'],
     ['claude-mythos-5-1', 'high'],
+    ['claude-opus-4-5', 'high'],
+    ['claude-mythos-preview', 'high'],
   ] as const)('%s defaults to %s', (m, level) => {
     expect(getApiDefaultEffortLevel(m)).toBe(level)
+  })
+})
+
+describe('effort support', () => {
+  test('Opus 4.5 takes effort, without max', () => {
+    expect(modelSupportsEffort('claude-opus-4-5')).toBe(true)
+    expect(modelSupportsEffort('claude-opus-4-5-20251101')).toBe(true)
+    expect(resolveAppliedEffort('claude-opus-4-5', 'max')).toBe('high')
+    expect(resolveAppliedEffort('claude-opus-4-5', 'low')).toBe('low')
+  })
+
+  test.each(['claude-haiku-4-5', 'claude-sonnet-4-5'])(
+    '%s takes no effort (control)',
+    m => {
+      expect(modelSupportsEffort(m)).toBe(false)
+    },
+  )
+})
+
+/**
+ * Session default effort with no /effort and no env override. Under the
+ * ULTRATHINK build flag (on in release and dev-full builds; the
+ * tengu_turtle_carbon gate defaults on) every effort-capable model defaults
+ * to medium and the `ultrathink` keyword requests high; with it off nothing
+ * is sent and the API default applies. Opus 4.5 is in the same population as
+ * its effort-capable peers, both ways.
+ *
+ * ULTRATHINK is a compile-time `feature()`, so one run covers one arm. Plain
+ * `bun test` runs it off; run `bun test --feature=ULTRATHINK` for the arm
+ * release builds ship.
+ */
+describe('default effort, ULTRATHINK flag', () => {
+  const EFFORT_PEERS = [
+    'claude-opus-4-5',
+    'claude-opus-4-6',
+    'claude-sonnet-4-6',
+    'claude-opus-4-7',
+    'claude-opus-5',
+    'claude-opus-5-6',
+  ]
+
+  test.each(EFFORT_PEERS)('%s follows the flag like its peers', m => {
+    expect(getDefaultEffortForModel(m)).toBe(
+      isUltrathinkEnabled() ? 'medium' : undefined,
+    )
+  })
+
+  test('Opus 4.5 sends medium under the flag, nothing (API high) without', () => {
+    const on = isUltrathinkEnabled()
+    expect(resolveAppliedEffort('claude-opus-4-5', undefined)).toBe(
+      on ? 'medium' : undefined,
+    )
+    expect(getModelDefaultEffortLevel('claude-opus-4-5')).toBe(
+      on ? 'medium' : 'high',
+    )
+  })
+
+  test.each(['claude-haiku-4-5', 'claude-sonnet-4-5'])(
+    '%s gets no default under either arm (control)',
+    m => {
+      expect(getDefaultEffortForModel(m)).toBeUndefined()
+    },
+  )
+})
+
+// "Thinking types by model": `enabled` gives extended thinking on exactly these.
+// Sonnet 4.5 is not in the table; extended thinking is its only mode.
+const BUDGET_THINKING = [
+  'claude-mythos-preview',
+  'claude-opus-4-6',
+  'claude-sonnet-4-6',
+  'claude-opus-4-5',
+  'claude-haiku-4-5',
+  'claude-sonnet-4-5',
+]
+
+describe('budget thinking', () => {
+  test('exactly the documented models accept `enabled`', () => {
+    const accepted = MODEL_REGISTRY.map(d => d.canonical).filter(m =>
+      acceptsBudgetThinking(m),
+    )
+    expect(accepted.sort()).toEqual([...BUDGET_THINKING].sort())
+  })
+
+  test('an unregistered model keeps its budget fallback', () => {
+    expect(acceptsBudgetThinking('claude-opus-4-1')).toBe(true)
+  })
+
+  test('Mythos Preview is always-on and still accepts a budget', () => {
+    expect(isAlwaysOnThinkingModel('claude-mythos-preview')).toBe(true)
+    expect(acceptsBudgetThinking('claude-mythos-preview')).toBe(true)
+  })
+
+  test.each([
+    ['claude-opus-5', 'adaptive'],
+    ['claude-opus-4-7', 'adaptive'],
+    ['claude-haiku-5-5', 'adaptive'],
+    ['claude-mythos-preview', 'enabled'],
+    ['claude-opus-4-6', 'enabled'],
+    ['claude-haiku-4-5', 'enabled'],
+    ['claude-opus-4-1', 'enabled'],
+  ] as const)('token counting sends %s %s thinking', (m, type) => {
+    expect(tokenCountThinkingParam(m).type).toBe(type)
+  })
+})
+
+describe('Mythos Preview', () => {
+  const ID = 'claude-mythos-preview'
+
+  test('resolves to its own entry and name', () => {
+    expect(getCanonicalName(ID)).toBe(ID)
+    expect(getPublicModelDisplayName(ID)).toBe('Mythos Preview')
+  })
+
+  test('the `mythos` alias stays on Mythos 5.2', () => {
+    expect(parseUserSpecifiedModel('mythos')).toBe(
+      ALL_MODEL_CONFIGS.mythos52.firstParty,
+    )
+  })
+
+  test('sampling, tool choice and classifier follow the docs', () => {
+    expect(resolveRequestTemperature(ID, 0)).toBeUndefined()
+    expect(rejectsForcedToolUse(ID)).toBe(false)
+    expect(modelSupportsStructuredOutputs(ID)).toBe(true)
+    expect(modelSendsStructuredOutputsBetaHeader(ID)).toBe(false)
+    // Always-on: the classifier omits `thinking` (adaptive) rather than
+    // sending `disabled`.
+    expect(getClassifierThinkingConfig(ID)).toEqual([undefined, 2048, undefined])
+  })
+
+  test('has no published price, so its cost is flagged as inaccurate', () => {
+    const usage = { input_tokens: 1, output_tokens: 1 } as never
+    // The flag is sticky process state: an earlier test file in the same run
+    // can leave it set (running requestCompat.test.ts first reproduces it),
+    // which would fail the control below for a reason unrelated to Mythos.
+    resetCostState()
+    // Control first: a priced Mythos leaves the flag alone.
+    expect(getModelPricingString('claude-mythos-5-2')).toBeDefined()
+    getModelCosts('claude-mythos-5-2', usage)
+    expect(hasUnknownModelCost()).toBe(false)
+
+    expect(getModelPricingString(ID)).toBeUndefined()
+    getModelCosts(ID, usage)
+    expect(hasUnknownModelCost()).toBe(true)
   })
 })
 
@@ -223,8 +391,30 @@ describe('structured outputs', () => {
     expect(modelSendsStructuredOutputsBetaHeader('claude-opus-4-1')).toBe(true)
   })
 
-  test('Bedrock keeps both off, as before', () => {
-    process.env.CLAUDE_CODE_USE_BEDROCK = '1'
+  // The capability is stable on Bedrock and Vertex, so strict: true survives
+  // there; the beta header stays off them, as it always has.
+  test.each(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'])(
+    '%s: capability on, header still off',
+    envKey => {
+      process.env[envKey] = '1'
+      expect(modelSupportsStructuredOutputs('claude-opus-5-6')).toBe(true)
+      expect(modelSupportsStructuredOutputs('claude-opus-4-6')).toBe(true)
+      expect(modelSendsStructuredOutputsBetaHeader('claude-opus-4-6')).toBe(
+        false,
+      )
+    },
+  )
+
+  test('Foundry keeps both, as before (control)', () => {
+    process.env.CLAUDE_CODE_USE_FOUNDRY = '1'
+    expect(modelSupportsStructuredOutputs('claude-opus-5-6')).toBe(true)
+    expect(modelSendsStructuredOutputsBetaHeader('claude-opus-4-6')).toBe(true)
+  })
+
+  test.each(
+    ALL_PROVIDERS.filter(p => p.apiProvider !== 'firstParty').map(p => p.id),
+  )('non-Anthropic provider %s keeps both off', id => {
+    setActiveAuthProviderForSession(id)
     expect(modelSupportsStructuredOutputs('claude-opus-5-6')).toBe(false)
     expect(modelSendsStructuredOutputsBetaHeader('claude-opus-4-6')).toBe(false)
   })

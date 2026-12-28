@@ -27,8 +27,9 @@ import { has1mContext } from './context.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
+import { modelMemoKey } from './model/inferenceProfileBacking.js'
 import { getModelDescriptor } from './model/registry.js'
-import { getAPIProvider } from './model/providers.js'
+import { type APIProvider, getAPIProvider } from './model/providers.js'
 import { getInitialSettings } from './settings/settings.js'
 
 /**
@@ -139,12 +140,50 @@ export function modelSupportsContextManagement(model: string): boolean {
   )
 }
 
+/**
+ * Which backends serve structured outputs: strict tool use (`strict: true`)
+ * and JSON outputs (`output_config.format`). Both docs pages list the feature
+ * as stable on the Claude API, Amazon Bedrock (including bedrock-runtime, which
+ * is what AnthropicBedrock calls), Google Cloud (Anthropic and Google managed)
+ * and Microsoft Foundry. The Bedrock and Vertex SDK clients forward both fields
+ * in the body untouched; they only lift `model` and `stream` out of it.
+ *
+ * Bedrock and Vertex used to be false here under an upstream comment reading
+ * "not Bedrock/Vertex yet", i.e. availability at the time, which the docs have
+ * since answered. The non-Anthropic providers stay false: they are other
+ * vendors' APIs, and a translating adapter would have to carry the field.
+ *
+ * Exhaustive so a new provider has to answer rather than inherit a default.
+ */
+const SERVES_STRUCTURED_OUTPUTS: Record<APIProvider, boolean> = {
+  firstParty: true,
+  foundry: true,
+  bedrock: true,
+  vertex: true,
+  openai: false,
+  ollama: false,
+  deepseek: false,
+  kimi: false,
+  grok: false,
+}
+
+/**
+ * Backends that get the structured-outputs beta header. Narrower than
+ * {@link SERVES_STRUCTURED_OUTPUTS} on purpose: the feature needs no header
+ * anywhere, and nothing published says Bedrock or Vertex accept this one
+ * (getAllModelBetas notes proxies that forward to Vertex reject it with a 400).
+ * Before the capability was opened to them, neither ever received it, and this
+ * keeps it that way.
+ */
+function sendsStructuredOutputsHeaderOn(provider: APIProvider): boolean {
+  return provider === 'firstParty' || provider === 'foundry'
+}
+
 // @[MODEL LAUNCH]: Add the new model ID to this list if it supports structured outputs.
 export function modelSupportsStructuredOutputs(model: string): boolean {
   const canonical = getCanonicalName(model)
   const provider = getAPIProvider()
-  // Structured outputs only supported on firstParty and Foundry (not Bedrock/Vertex yet)
-  if (provider !== 'firstParty' && provider !== 'foundry') {
+  if (!SERVES_STRUCTURED_OUTPUTS[provider]) {
     return false
   }
   // Registry-first: 4.5+/5-series models declare structured-outputs support.
@@ -169,10 +208,14 @@ export function modelSupportsStructuredOutputs(model: string): boolean {
  * whether the feature (including `strict: true` on tools) may be used at all:
  * the feature is GA and needs no header, so the registry keeps the header on
  * only the models that sent it before the two were split. Unregistered models
- * keep the old coupling, header whenever the feature is supported.
+ * keep the old coupling, header whenever the feature is supported. Bedrock and
+ * Vertex never get it (see sendsStructuredOutputsHeaderOn).
  */
 export function modelSendsStructuredOutputsBetaHeader(model: string): boolean {
-  if (!modelSupportsStructuredOutputs(model)) {
+  if (
+    !sendsStructuredOutputsHeaderOn(getAPIProvider()) ||
+    !modelSupportsStructuredOutputs(model)
+  ) {
     return false
   }
   const descriptor = getModelDescriptor(getCanonicalName(model))
@@ -254,6 +297,9 @@ export function shouldUseGlobalCacheScope(): boolean {
   )
 }
 
+// The memos below are keyed with modelMemoKey: a Bedrock application inference
+// profile ARN answers differently once its backing model is known, and a memo
+// filled before that would otherwise pin the unresolved betas.
 export const getAllModelBetas = memoize((model: string): string[] => {
   const betaHeaders = []
   const isHaiku = getCanonicalName(model).includes('haiku')
@@ -389,7 +435,7 @@ export const getAllModelBetas = memoize((model: string): string[] => {
     )
   }
   return betaHeaders
-})
+}, modelMemoKey)
 
 export const getModelBetas = memoize((model: string): string[] => {
   const modelBetas = getAllModelBetas(model)
@@ -397,13 +443,14 @@ export const getModelBetas = memoize((model: string): string[] => {
     return modelBetas.filter(b => !BEDROCK_EXTRA_PARAMS_HEADERS.has(b))
   }
   return modelBetas
-})
+}, modelMemoKey)
 
 export const getBedrockExtraBodyParamsBetas = memoize(
   (model: string): string[] => {
     const modelBetas = getAllModelBetas(model)
     return modelBetas.filter(b => BEDROCK_EXTRA_PARAMS_HEADERS.has(b))
   },
+  modelMemoKey,
 )
 
 /**

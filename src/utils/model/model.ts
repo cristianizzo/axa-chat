@@ -34,6 +34,7 @@ import {
   modelSupports1M,
 } from '../context.js'
 import { isEnvTruthy } from '../envUtils.js'
+import { getResolvedInferenceProfileBackingModel } from './inferenceProfileBacking.js'
 import { getModelStrings, resolveOverriddenModel } from './modelStrings.js'
 import { formatModelPricing, getOpus46CostTier } from '../modelCost.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
@@ -668,17 +669,29 @@ export function getCanonicalName(fullModelName: ModelName): ModelShortName {
     return asWritten
   }
   const untagged = strip1mTag(fullModelName)
-  if (untagged === fullModelName) {
-    return asWritten
+  if (untagged !== fullModelName) {
+    const stripped = canonicalNameAsWritten(untagged)
+    if (stripped !== untagged.toLowerCase()) {
+      return stripped
+    }
   }
-  const stripped = canonicalNameAsWritten(untagged)
-  return stripped !== untagged.toLowerCase() ? stripped : asWritten
+  // A Bedrock application inference profile ARN names no model. Only when no
+  // modelOverrides entry claimed it under either spelling above (an explicit
+  // mapping wins) does the backing model resolved by
+  // resolveBedrockRequestModel stand in for it; the lookup ignores the [1m]
+  // tag, so `arn` and `arn[1m]` agree. Until that resolution has run, or if it
+  // failed, the ARN resolves to nothing as before.
+  const backing = getResolvedInferenceProfileBackingModel(fullModelName)
+  return backing ? firstPartyNameToCanonical(backing) : asWritten
 }
 
 // Resolve overridden model IDs (e.g. Bedrock ARNs) back to canonical names.
 // The resolved ID is always 1P-format, so firstPartyNameToCanonical handles it.
 // firstPartyNameToCanonical returns its input lowercased when no pattern
 // matched, which is what getCanonicalName's "resolved nothing" tests for.
+// Deliberately override-only: getCanonicalName consults the inference-profile
+// backing model after both override spellings, never from here, or a tagged
+// ARN would reach the backing model before the untagged override was tried.
 function canonicalNameAsWritten(fullModelName: ModelName): ModelShortName {
   return firstPartyNameToCanonical(resolveOverriddenModel(fullModelName))
 }

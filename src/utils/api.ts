@@ -144,10 +144,23 @@ export async function toolToAPISchema(
   // call — name-only keying returned a stale schema (5.4% → 51% err rate, see
   // PR#25424). MCP tools also set inputJSONSchema but each has a stable schema,
   // so including it preserves their GB-flip cache stability.
+  //
+  // For a strict tool the key also carries whether the model accepts `strict`.
+  // That is a property of the model, not of the session: a name-only key froze
+  // the first answer, so a Bedrock application-inference-profile ARN rendered
+  // before its profile resolved (e.g. by /context ahead of the first request)
+  // kept `strict` off for the session, and a /model switch (which does not
+  // clear this cache) kept the answer decided for the previous model. The gate
+  // (tengu_tool_pear) stays out of the key on purpose, so a mid-session flag
+  // flip still cannot churn the bytes.
+  const strictCapable =
+    tool.strict === true &&
+    !!options.model &&
+    modelSupportsStructuredOutputs(options.model)
   const cacheKey =
-    'inputJSONSchema' in tool && tool.inputJSONSchema
+    ('inputJSONSchema' in tool && tool.inputJSONSchema
       ? `${tool.name}:${jsonStringify(tool.inputJSONSchema)}`
-      : tool.name
+      : tool.name) + (strictCapable ? '\u0000strict' : '')
   const cache = getToolSchemaCache()
   let base = cache.get(cacheKey)
   if (!base) {
@@ -182,12 +195,8 @@ export async function toolToAPISchema(
     // 2. Tool has strict: true
     // 3. Model is provided and supports it (not all models support it right now)
     //    (if model is not provided, assume we can't use strict tools)
-    if (
-      strictToolsEnabled &&
-      tool.strict === true &&
-      options.model &&
-      modelSupportsStructuredOutputs(options.model)
-    ) {
+    // 2 and 3 are `strictCapable`, which is part of the cache key.
+    if (strictToolsEnabled && strictCapable) {
       base.strict = true
     }
 

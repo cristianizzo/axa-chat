@@ -229,8 +229,12 @@ export const MODEL_COSTS: Record<ModelShortName, ModelCosts> = {
   [firstPartyNameToCanonical(CLAUDE_OPUS_4_CONFIG.firstParty)]: COST_TIER_15_75,
   [firstPartyNameToCanonical(CLAUDE_OPUS_4_1_CONFIG.firstParty)]:
     COST_TIER_15_75,
+  // A descriptor with no published price (pricingTier null) is left out, so
+  // it takes the unknown-model path in getModelCosts.
   ...Object.fromEntries(
-    MODEL_REGISTRY.map(d => [d.canonical, PRICING_TIER_COSTS[d.pricingTier]]),
+    MODEL_REGISTRY.flatMap(d =>
+      d.pricingTier ? [[d.canonical, PRICING_TIER_COSTS[d.pricingTier]]] : [],
+    ),
   ),
 }
 
@@ -272,8 +276,11 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts {
   // Registry-first: 4.5+/5-series models price via their declared tier.
   // `shortName` is override-resolved, so an ARN override prices correctly (and
   // doesn't trip the unknown-model telemetry below).
+  // A descriptor without a published price falls through to the unknown-model
+  // path below: it is priced at the default model's rate and the session is
+  // flagged as having an inaccurate cost, rather than shown as exact.
   const descriptor = getModelDescriptor(shortName)
-  if (descriptor) {
+  if (descriptor?.pricingTier) {
     return PRICING_TIER_COSTS[descriptor.pricingTier]
   }
 
@@ -352,7 +359,9 @@ export function getModelPricingString(model: string): string | undefined {
   const shortName = getCanonicalName(model)
   const descriptor = getModelDescriptor(shortName)
   if (descriptor) {
-    return formatModelPricing(PRICING_TIER_COSTS[descriptor.pricingTier])
+    return descriptor.pricingTier
+      ? formatModelPricing(PRICING_TIER_COSTS[descriptor.pricingTier])
+      : undefined
   }
   const costs = MODEL_COSTS[shortName]
   if (!costs) return undefined

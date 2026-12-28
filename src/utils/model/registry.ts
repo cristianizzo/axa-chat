@@ -19,9 +19,11 @@ import {
  * ladders for pre-4.5 models that aren't registered here. Adding a new model is
  * now a single entry below.
  *
- * INVARIANT: values for already-shipped models must exactly reproduce the
- * previous substring-derived behavior — there is no test suite in this fork, so
- * changing a value here silently changes runtime behavior.
+ * Changing a value for an already-shipped model changes runtime behavior
+ * directly (request shape, pricing, limits). Do it only deliberately, against
+ * the published docs, and pin the new value in
+ * `modelCapabilities.test.ts` / `requestCompat.test.ts` — e.g. Opus 4.5 gained
+ * `effort` here after shipping without it.
  */
 
 export type ModelFamilyName = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'mythos'
@@ -55,7 +57,13 @@ export type ModelDescriptor = {
   family: ModelFamilyName
   /** Human-readable name without any context-window suffix, e.g. 'Opus 4.8'. */
   displayName: string
-  pricingTier: PricingTier
+  /**
+   * Null when Anthropic publishes no per-token price for the model. Cost
+   * lookups then treat it as an unknown model (modelCost.ts): it is priced at
+   * the default model's rate and the session is flagged as having an
+   * inaccurate cost, and no pricing string is shown.
+   */
+  pricingTier: PricingTier | null
   supports1M: boolean
   effort: boolean
   /**
@@ -71,8 +79,23 @@ export type ModelDescriptor = {
    * `thinking: {type: 'disabled'}` with a 400. Callers that would otherwise
    * disable thinking (CLAUDE_CODE_DISABLE_THINKING, side queries) must send
    * adaptive thinking instead. Read via {@link isAlwaysOnThinkingModel}.
+   *
+   * Says nothing about `{type: 'enabled'}`: Mythos Preview rejects `disabled`
+   * but accepts `enabled`, so the two are separate fields (see
+   * {@link budgetThinking}).
    */
   alwaysOnThinking?: boolean
+  /**
+   * Whether the API accepts `thinking: {type: 'enabled', budget_tokens}`
+   * (extended thinking). From the "Thinking types by model" table in the
+   * thinking configuration docs: Extended for Mythos Preview, Opus 4.6,
+   * Sonnet 4.6, Opus 4.5 and Haiku 4.5; a 400 for every other model there.
+   * When false, a request that would otherwise fall back to a budget (the
+   * CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING opt-out) is sent adaptive thinking
+   * instead. Required so a new descriptor has to answer it. Read via
+   * {@link acceptsBudgetThinking}.
+   */
+  budgetThinking: boolean
   /**
    * The effort level the API applies when no effort parameter is sent, where
    * Anthropic's model docs state it. Unset means not published, and display
@@ -153,6 +176,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: false,
     maxEffort: false,
     adaptiveThinking: false,
+    budgetThinking: true,
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -168,9 +192,17 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     displayName: 'Opus 4.5',
     pricingTier: 'tier_5_25',
     supports1M: false,
-    effort: false,
+    // The effort docs list Opus 4.5 as supporting effort, without max or
+    // xhigh, and state that it works alongside budget_tokens. Opus 4.5 has no
+    // adaptive thinking, so a request carries both output_config.effort and
+    // thinking {type:'enabled', budget_tokens}; a stored `max` is clamped to
+    // `high` by resolveAppliedEffort.
+    effort: true,
     maxEffort: false,
     adaptiveThinking: false,
+    budgetThinking: true,
+    // Effort docs: the default is high when the parameter is omitted.
+    apiDefaultEffort: 'high',
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -189,6 +221,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: true,
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -208,6 +241,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -226,6 +260,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -244,6 +279,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     apiDefaultEffort: 'high',
@@ -263,6 +299,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     // Model docs: "Adaptive thinking is always on and can't be turned off."
@@ -286,6 +323,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Opus 5.5.
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
@@ -307,6 +345,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: false,
     maxEffort: false,
     adaptiveThinking: false,
+    // Not in the thinking-types table; extended thinking is its only mode.
+    budgetThinking: true,
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -325,6 +365,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: true,
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -343,6 +384,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     structuredOutputs: true,
@@ -361,6 +403,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     // Model docs: `thinking: {type: "disabled"}` returns a 400 on Sonnet 5.5.
@@ -384,6 +427,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Sonnet 5.5.
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
@@ -406,6 +450,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     apiDefaultEffort: 'medium',
@@ -425,6 +470,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     alwaysOnThinking: true,
@@ -444,6 +490,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
@@ -463,6 +510,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
@@ -483,6 +531,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     // Shares Fable 5's specifications (see below), including always-on thinking.
@@ -508,6 +557,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Fable.
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
@@ -531,6 +581,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Fable.
     maxEffort: true,
     adaptiveThinking: true,
+    budgetThinking: false,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
@@ -540,6 +591,47 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
+  },
+  // Mythos Preview: limited availability (Cyber Verification Program), on the
+  // Claude API only, deprecated June 9, 2026 with retirement not yet announced.
+  // Every value below is from Anthropic's docs except where a comment says
+  // otherwise; none is copied from Mythos 5.x. No alias: `mythos` stays on the
+  // newest generally available Mythos (5.2), and a gated preview should be
+  // chosen by its full ID rather than reached by a family name.
+  {
+    key: 'mythosPreview',
+    config: ALL_MODEL_CONFIGS.mythosPreview,
+    canonical: 'claude-mythos-preview',
+    family: 'mythos',
+    displayName: 'Mythos Preview',
+    // Unpublished: Anthropic lists no per-token price for Mythos Preview.
+    // Null flags its cost as inaccurate instead of presenting a guess as exact.
+    pricingTier: null,
+    // 1M context at standard pricing.
+    supports1M: true,
+    effort: true,
+    // Named in the effort docs as one of the non-4.7+ models that support max.
+    maxEffort: true,
+    // Thinking-types table: no `thinking` field or `adaptive` → adaptive;
+    // `disabled` → 400; `enabled` → extended thinking. So adaptive is accepted,
+    // thinking cannot be turned off, and a budget is still accepted.
+    adaptiveThinking: true,
+    budgetThinking: true,
+    alwaysOnThinking: true,
+    // temperature only 1 and top_p only 0.99.
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
+    // Effort docs: medium is the default only on Opus 5.6, Opus 5.5, Sonnet
+    // 5.6 and Haiku 5.5; every other effort-capable model defaults to high.
+    apiDefaultEffort: 'high',
+    structuredOutputs: true,
+    // Never sent the beta header before this entry existed; the feature needs
+    // none (see structuredOutputsBetaHeader).
+    structuredOutputsBetaHeader: false,
+    // 128K max output (the 300K batch beta is not available on this model).
+    maxOutput: OUT_64_128,
+    // Unpublished.
+    knowledgeCutoff: null,
   },
 ]
 
@@ -577,6 +669,13 @@ function assertRegistryInvariants(): void {
     if (d.alwaysOnThinking && !d.adaptiveThinking) {
       throw new Error(
         `[model registry] '${d.key}': alwaysOnThinking requires adaptiveThinking`,
+      )
+    }
+    // A model that rejects a budget is sent adaptive thinking instead, so it
+    // too must accept adaptive thinking, or it would have no thinking mode left.
+    if (!d.budgetThinking && !d.adaptiveThinking) {
+      throw new Error(
+        `[model registry] '${d.key}': budgetThinking=false requires adaptiveThinking`,
       )
     }
     if (d.fastMode) {
@@ -689,6 +788,20 @@ export function isAlwaysOnThinkingModel(
   model: string | undefined | null,
 ): boolean {
   return getModelDescriptor(model)?.alwaysOnThinking === true
+}
+
+/**
+ * Whether the API accepts `thinking: {type: 'enabled', budget_tokens}` for
+ * this model. Unregistered and non-Claude models return true, keeping the
+ * budget fallback they always had. Independent of
+ * {@link isAlwaysOnThinkingModel}: Mythos Preview is always-on and still
+ * accepts a budget. Same caveat as {@link getModelDescriptor} about raw
+ * settings overrides.
+ */
+export function acceptsBudgetThinking(
+  model: string | undefined | null,
+): boolean {
+  return getModelDescriptor(model)?.budgetThinking ?? true
 }
 
 /**

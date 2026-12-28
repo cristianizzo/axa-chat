@@ -204,8 +204,11 @@ import { count } from '../../utils/array.js'
 import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
 import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
-import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
-import { isAlwaysOnThinkingModel } from '../../utils/model/registry.js'
+import { resolveBedrockRequestModel } from '../../utils/model/bedrock.js'
+import {
+  acceptsBudgetThinking,
+  isAlwaysOnThinkingModel,
+} from '../../utils/model/registry.js'
 import {
   resolveRequestTemperature,
   resolveRequestToolChoice,
@@ -1073,12 +1076,12 @@ async function* queryModel(
   // Also naturally handles rollback/undo since removed messages won't be in the array.
   const previousRequestId = getPreviousRequestIdFromMessages(messages)
 
-  const resolvedModel =
-    getAPIProvider() === 'bedrock' &&
-    options.model.includes('application-inference-profile')
-      ? ((await getInferenceProfileBackingModel(options.model)) ??
-        options.model)
-      : options.model
+  // Before any per-model request parameter is decided: for a Bedrock
+  // application inference profile this resolves the backing model (once per
+  // profile per process), after which getCanonicalName(options.model) answers
+  // for it, so thinking, temperature, tool_choice, effort and betas below
+  // follow the real model rather than an unregistered ARN's defaults.
+  const resolvedModel = await resolveBedrockRequestModel(options.model)
 
   queryCheckpoint('query_tool_schema_build_start')
   const isAgenticQuery =
@@ -1662,19 +1665,32 @@ async function* queryModel(
       options.maxOutputTokensOverride ||
       getMaxOutputTokensForModel(options.model)
 
-    // Models with always-on thinking (registry `alwaysOnThinking`: Fable 5.x,
-    // Mythos 5.x, Opus 5.5+, Sonnet 5.5+) reject { type: 'disabled' } and
-    // require adaptive thinking. Log warnings when user env vars are overridden.
+    // Two separate registry questions, because the thinking-types table
+    // answers them separately:
+    // - `alwaysOnThinking` (Fable 5.x, Mythos 5.x, Mythos Preview, Opus 5.5+,
+    //   Sonnet 5.5+): { type: 'disabled' } is a 400, so thinking stays on.
+    // - `budgetThinking` false (Opus 4.7+, Sonnet 5+, Haiku 5.5, Fable 5.x,
+    //   Mythos 5.x):
+    //   { type: 'enabled', budget_tokens } is a 400, so the
+    //   CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING opt-out cannot fall back to a
+    //   budget and adaptive is sent instead. Mythos Preview is always-on but
+    //   accepts a budget, so the opt-out is honoured there.
+    // Log when a user env var is overridden.
     const alwaysOnCanonical = getCanonicalName(options.model)
     const isAlwaysOnThinking = isAlwaysOnThinkingModel(alwaysOnCanonical)
+    const rejectsBudgetThinking = !acceptsBudgetThinking(alwaysOnCanonical)
     if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING)) {
       logForDebugging(
         `${alwaysOnCanonical} requires thinking to be enabled (API rejects disabled). Ignoring CLAUDE_CODE_DISABLE_THINKING. Use a different model to disable thinking.`,
       )
     }
-    if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)) {
+    if (
+      rejectsBudgetThinking &&
+      isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING) &&
+      modelSupportsAdaptiveThinking(options.model)
+    ) {
       logForDebugging(
-        `${alwaysOnCanonical} requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.`,
+        `${alwaysOnCanonical} rejects budget thinking, so it requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.`,
       )
     }
     const hasThinking = isAlwaysOnThinking || (
@@ -1688,7 +1704,7 @@ async function* queryModel(
     // setting that can greatly affect model quality and bashing.
     if (hasThinking && modelSupportsThinking(options.model)) {
       if (
-        (isAlwaysOnThinking || !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)) &&
+        (rejectsBudgetThinking || !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)) &&
         modelSupportsAdaptiveThinking(options.model)
       ) {
         // For models that support adaptive thinking, always use adaptive

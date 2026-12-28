@@ -28,6 +28,7 @@ const { getDisplayedEffortLevel, getModelDefaultEffortLevel } = await import(
   '../effort.js'
 )
 const { ALL_MODEL_CONFIGS } = await import('./configs.js')
+const { isUltrathinkEnabled } = await import('../thinking.js')
 const { getClassifierThinkingConfig } = await import(
   '../permissions/yoloClassifier.js'
 )
@@ -173,18 +174,32 @@ describe('displayed effort uses the model API default when none is sent', () => 
   })
 
   // The /model picker and the effort callout show "the model's default";
-  // they must agree with the status bar, which reads the same registry field.
+  // with nothing sent, they must agree with the status bar, which reads the
+  // same registry field.
+  //
+  // `apiDefault` is the registry value, shown whenever no effort is sent.
+  // `releaseDefault` is what the picker shows under the ULTRATHINK build flag
+  // (release and dev-full builds), where every effort-capable model defaults
+  // to medium (getDefaultEffortForModel). Fable 5.2 is the row where the two
+  // differ; Opus 4.1 takes no effort, so the flag leaves it alone. ULTRATHINK
+  // is a compile-time feature(): plain `bun test` checks the first arm,
+  // `bun test --feature=ULTRATHINK` the second.
   test.each([
-    ['claude-opus-5-6', 'medium'],
-    ['claude-sonnet-5-6', 'medium'],
-    ['claude-haiku-5-5', 'medium'],
-    ['claude-fable-5-2', 'high'],
-    ['claude-opus-4-1', 'high'],
-  ] as const)('%s model default effort is %s', (model, level) => {
-    expect(getModelDefaultEffortLevel(model)).toBe(level)
-    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'unset'
-    expect(getDisplayedEffortLevel(model, undefined)).toBe(level)
-  })
+    ['claude-opus-5-6', 'medium', 'medium'],
+    ['claude-sonnet-5-6', 'medium', 'medium'],
+    ['claude-haiku-5-5', 'medium', 'medium'],
+    ['claude-fable-5-2', 'high', 'medium'],
+    ['claude-opus-4-1', 'high', 'high'],
+  ] as const)(
+    '%s model default effort is %s (%s under ULTRATHINK)',
+    (model, apiDefault, releaseDefault) => {
+      expect(getModelDefaultEffortLevel(model)).toBe(
+        isUltrathinkEnabled() ? releaseDefault : apiDefault,
+      )
+      process.env.CLAUDE_CODE_EFFORT_LEVEL = 'unset'
+      expect(getDisplayedEffortLevel(model, undefined)).toBe(apiDefault)
+    },
+  )
 })
 
 describe('Bedrock fallback IDs', () => {

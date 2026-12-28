@@ -3,6 +3,13 @@ import { refreshAndGetAwsCredentials } from '../auth.js'
 import { getAWSRegion, isEnvTruthy } from '../envUtils.js'
 import { logError } from '../log.js'
 import { getAWSClientProxyConfig } from '../proxy.js'
+import {
+  clearInferenceProfileBackingModels,
+  inferenceProfileKey,
+  isApplicationInferenceProfile,
+  recordInferenceProfileBackingModel,
+} from './inferenceProfileBacking.js'
+import { type APIProvider, getAPIProvider } from './providers.js'
 
 export const getBedrockInferenceProfiles = memoize(async function (): Promise<
   string[]
@@ -162,7 +169,64 @@ export async function createBedrockRuntimeClient() {
   return new BedrockRuntimeClient(clientConfig)
 }
 
-export const getInferenceProfileBackingModel = memoize(async function (
+/**
+ * How long a failed GetInferenceProfile lookup is remembered before the next
+ * request may try again. Long enough that a profile which never resolves
+ * (deleted, no permission) does not put a network call in front of every
+ * request; short enough that a transient failure (expired SSO session,
+ * throttling, a network blip) costs a few requests, not the session.
+ */
+export const INFERENCE_PROFILE_RETRY_MS = 60_000
+
+// A successful lookup is cached for the life of the process: a profile's
+// backing model does not change under a running session. A failed one (null)
+// is cached until `retryAt`. The promise is stored, so concurrent callers share
+// one lookup.
+const inferenceProfileLookups = new Map<
+  string,
+  { result: Promise<string | null>; retryAt?: number }
+>()
+
+export function getInferenceProfileBackingModel(
+  profileId: string,
+): Promise<string | null> {
+  const cached = inferenceProfileLookups.get(profileId)
+  if (cached && (cached.retryAt === undefined || Date.now() < cached.retryAt)) {
+    return cached.result
+  }
+  // lookUpInferenceProfileBackingModel catches its own errors today. The
+  // catch here keeps that true if it ever stops doing so: a rejection would
+  // otherwise be stored with no retryAt (cached for good), rethrown to every
+  // caller, and left unhandled on the bookkeeping chain below.
+  const entry: { result: Promise<string | null>; retryAt?: number } = {
+    result: lookUpInferenceProfileBackingModel(profileId).catch(
+      (error: unknown) => {
+        logError(error as Error)
+        return null
+      },
+    ),
+  }
+  inferenceProfileLookups.set(profileId, entry)
+  void entry.result.then(
+    backingModel => {
+      if (backingModel === null) {
+        entry.retryAt = Date.now() + INFERENCE_PROFILE_RETRY_MS
+      }
+    },
+    () => {
+      entry.retryAt = Date.now() + INFERENCE_PROFILE_RETRY_MS
+    },
+  )
+  return entry.result
+}
+
+/** Test hook: forget every lookup and every recorded resolution. */
+export function resetInferenceProfileLookupsForTesting(): void {
+  inferenceProfileLookups.clear()
+  clearInferenceProfileBackingModels()
+}
+
+async function lookUpInferenceProfileBackingModel(
   profileId: string,
 ): Promise<string | null> {
   try {
@@ -190,14 +254,47 @@ export const getInferenceProfileBackingModel = memoize(async function (
     // Extract model name from ARN
     // ARN format: arn:aws:bedrock:region:account:foundation-model/model-name
     const lastSlashIndex = primaryModel.modelArn.lastIndexOf('/')
-    return lastSlashIndex >= 0
-      ? primaryModel.modelArn.substring(lastSlashIndex + 1)
-      : primaryModel.modelArn
+    const backingModel =
+      lastSlashIndex >= 0
+        ? primaryModel.modelArn.substring(lastSlashIndex + 1)
+        : primaryModel.modelArn
+    // Make the resolution visible to the synchronous registry lookups
+    // (getCanonicalName) that decide per-model request parameters.
+    recordInferenceProfileBackingModel(profileId, backingModel)
+    return backingModel
   } catch (error) {
     logError(error as Error)
     return null
   }
-})
+}
+
+/**
+ * Resolve the model a Bedrock request will actually run on, before anything
+ * decides per-model request parameters from the model string. For an
+ * application inference profile ARN this is the profile's backing model, and
+ * as a side effect getCanonicalName starts answering for the ARN too, so every
+ * registry lookup on the request path (thinking, temperature, tool_choice,
+ * effort, betas) sees the real model.
+ *
+ * A resolved profile is looked up once per process. A failed lookup is
+ * remembered for INFERENCE_PROFILE_RETRY_MS and then retried by the next
+ * request, so a transient failure does not pin the session to the unresolved
+ * behaviour and a permanent one costs at most one call per interval. On
+ * failure the model string is returned unchanged and callers behave as they
+ * did before this existed; nothing throws. Any other model, or any other
+ * provider, returns immediately with no I/O.
+ */
+export async function resolveBedrockRequestModel(
+  model: string,
+  provider: APIProvider = getAPIProvider(),
+): Promise<string> {
+  if (provider !== 'bedrock' || !isApplicationInferenceProfile(model)) {
+    return model
+  }
+  return (
+    (await getInferenceProfileBackingModel(inferenceProfileKey(model))) ?? model
+  )
+}
 
 /**
  * Check if a model ID is a foundation model (e.g., "anthropic.claude-sonnet-4-5-20250929-v1:0")

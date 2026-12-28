@@ -271,6 +271,20 @@ export const CLAUDE_MYTHOS_5_2_CONFIG = {
   openai: 'claude-mythos-5-2',
 } as const satisfies ModelConfig
 
+// Mythos Preview: limited availability (Cyber Verification Program) and
+// published only on the Claude API, so firstParty is the one documented ID.
+// Anthropic publishes no Bedrock, Vertex or Foundry ID for it; the other
+// columns follow the house pattern so the registry's substring invariant holds,
+// and like any unpublished fallback (see the NOTE below) a request with one
+// gets the provider's model-not-found error.
+export const CLAUDE_MYTHOS_PREVIEW_CONFIG = {
+  firstParty: 'claude-mythos-preview',
+  bedrock: 'anthropic.claude-mythos-preview',
+  vertex: 'claude-mythos-preview',
+  foundry: 'claude-mythos-preview',
+  openai: 'claude-mythos-preview',
+} as const satisfies ModelConfig
+
 // NOTE: Bedrock IDs for new models use the dateless format (e.g. 'anthropic.claude-opus-4-8')
 // matching the pattern from Anthropic docs. The modelStrings.ts findFirstMatch() will resolve
 // these against actual Bedrock inference profiles at runtime. If a model is not yet available
@@ -329,6 +343,7 @@ export const ALL_MODEL_CONFIGS = {
   mythos5: CLAUDE_MYTHOS_5_CONFIG,
   mythos51: CLAUDE_MYTHOS_5_1_CONFIG,
   mythos52: CLAUDE_MYTHOS_5_2_CONFIG,
+  mythosPreview: CLAUDE_MYTHOS_PREVIEW_CONFIG,
   // OpenAI Codex models
   gpt56sol: GPT_5_6_SOL_CONFIG,
   gpt56terra: GPT_5_6_TERRA_CONFIG,
