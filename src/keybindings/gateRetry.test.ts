@@ -13,9 +13,24 @@ import { join } from 'path'
 let gate: boolean | undefined = false
 let fireRefresh: (() => void) | null = null
 
+const KEYBINDING_GATE = 'tengu_keybinding_customization_release'
+
+// mock.module is process-wide under `bun test`: it outlives this file and
+// replaces the module for every test file that runs after it. So the mock has
+// to be a superset of the real module, and may only change the one feature
+// this file controls. A partial mock fails the later files at import time
+// (a missing export), and an unscoped override flips every other feature flag
+// they read to whatever `gate` was left at.
+const realGrowthBook = { ...(await import('../services/analytics/growthbook.js')) }
+
 mock.module('../services/analytics/growthbook.js', () => ({
-  getFeatureValue_CACHED_MAY_BE_STALE: (_feature: string, fallback: unknown) =>
-    gate === undefined ? fallback : gate,
+  ...realGrowthBook,
+  getFeatureValue_CACHED_MAY_BE_STALE: (feature: string, fallback: unknown) =>
+    feature !== KEYBINDING_GATE
+      ? realGrowthBook.getFeatureValue_CACHED_MAY_BE_STALE(feature, fallback)
+      : gate === undefined
+        ? fallback
+        : gate,
   onGrowthBookRefresh: (listener: () => void) => {
     fireRefresh = listener
     return () => {
@@ -66,7 +81,6 @@ mock.module('chokidar', () => {
 })
 
 const TEST_ACTION = 'command:gate-retry-fixture'
-const KEYBINDING_GATE = 'tengu_keybinding_customization_release'
 
 // saveGlobalConfig() only mutates an in-memory object under NODE_ENV=test, so
 // this never touches the real ~/.claude/config.json.
