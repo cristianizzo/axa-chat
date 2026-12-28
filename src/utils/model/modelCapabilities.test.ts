@@ -63,7 +63,9 @@ const { resetSettingsCache } = await import('../settings/settingsCache.js')
 const { getCanonicalName, getPublicModelDisplayName, parseUserSpecifiedModel } =
   await import('./model.js')
 const { getModelCosts, getModelPricingString } = await import('../modelCost.js')
-const { hasUnknownModelCost } = await import('../../bootstrap/state.js')
+const { hasUnknownModelCost, resetCostState } = await import(
+  '../../bootstrap/state.js'
+)
 const { ALL_PROVIDERS } = await import('../../config/providers/index.js')
 const { tokenCountThinkingParam } = await import(
   '../../services/tokenEstimation.js'
@@ -343,6 +345,10 @@ describe('Mythos Preview', () => {
 
   test('has no published price, so its cost is flagged as inaccurate', () => {
     const usage = { input_tokens: 1, output_tokens: 1 } as never
+    // The flag is sticky process state: an earlier test file in the same run
+    // can leave it set (running requestCompat.test.ts first reproduces it),
+    // which would fail the control below for a reason unrelated to Mythos.
+    resetCostState()
     // Control first: a priced Mythos leaves the flag alone.
     expect(getModelPricingString('claude-mythos-5-2')).toBeDefined()
     getModelCosts('claude-mythos-5-2', usage)

@@ -17,6 +17,7 @@ import { getAPIMetadata } from '../services/api/claude.js'
 import { getAnthropicClient } from '../services/api/client.js'
 import { getModelBetas, modelSendsStructuredOutputsBetaHeader } from './betas.js'
 import { computeFingerprint } from './fingerprint.js'
+import { resolveBedrockRequestModel } from './model/bedrock.js'
 import { normalizeModelStringForAPI } from './model/model.js'
 import {
   resolveRequestTemperature,
@@ -126,6 +127,10 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     stop_sequences,
   } = opts
 
+  // Resolve a Bedrock application inference profile to its backing model
+  // before the per-model decisions below (betas, temperature, tool_choice);
+  // see resolveBedrockRequestModel. No-op and no I/O for anything else.
+  await resolveBedrockRequestModel(model)
   const client = await getAnthropicClient({
     maxRetries,
     model,

@@ -34,6 +34,7 @@ import {
   modelSupports1M,
 } from '../context.js'
 import { isEnvTruthy } from '../envUtils.js'
+import { getResolvedInferenceProfileBackingModel } from './inferenceProfileBacking.js'
 import { getModelStrings, resolveOverriddenModel } from './modelStrings.js'
 import { formatModelPricing, getOpus46CostTier } from '../modelCost.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
@@ -679,8 +680,20 @@ export function getCanonicalName(fullModelName: ModelName): ModelShortName {
 // The resolved ID is always 1P-format, so firstPartyNameToCanonical handles it.
 // firstPartyNameToCanonical returns its input lowercased when no pattern
 // matched, which is what getCanonicalName's "resolved nothing" tests for.
+//
+// A Bedrock application inference profile ARN names no model. If no
+// modelOverrides entry claims it (an explicit mapping wins), the backing model
+// resolved by resolveBedrockRequestModel stands in for it. Until that
+// resolution has run, or if it failed, the ARN resolves to nothing as before.
 function canonicalNameAsWritten(fullModelName: ModelName): ModelShortName {
-  return firstPartyNameToCanonical(resolveOverriddenModel(fullModelName))
+  const overridden = resolveOverriddenModel(fullModelName)
+  if (overridden === fullModelName) {
+    const backing = getResolvedInferenceProfileBackingModel(fullModelName)
+    if (backing) {
+      return firstPartyNameToCanonical(backing)
+    }
+  }
+  return firstPartyNameToCanonical(overridden)
 }
 
 // @[MODEL LAUNCH]: Update the default model description strings shown to users.

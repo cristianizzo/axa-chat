@@ -27,6 +27,7 @@ import { has1mContext } from './context.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
+import { modelMemoKey } from './model/inferenceProfileBacking.js'
 import { getModelDescriptor } from './model/registry.js'
 import { type APIProvider, getAPIProvider } from './model/providers.js'
 import { getInitialSettings } from './settings/settings.js'
@@ -296,6 +297,9 @@ export function shouldUseGlobalCacheScope(): boolean {
   )
 }
 
+// The memos below are keyed with modelMemoKey: a Bedrock application inference
+// profile ARN answers differently once its backing model is known, and a memo
+// filled before that would otherwise pin the unresolved betas.
 export const getAllModelBetas = memoize((model: string): string[] => {
   const betaHeaders = []
   const isHaiku = getCanonicalName(model).includes('haiku')
@@ -431,7 +435,7 @@ export const getAllModelBetas = memoize((model: string): string[] => {
     )
   }
   return betaHeaders
-})
+}, modelMemoKey)
 
 export const getModelBetas = memoize((model: string): string[] => {
   const modelBetas = getAllModelBetas(model)
@@ -439,13 +443,14 @@ export const getModelBetas = memoize((model: string): string[] => {
     return modelBetas.filter(b => !BEDROCK_EXTRA_PARAMS_HEADERS.has(b))
   }
   return modelBetas
-})
+}, modelMemoKey)
 
 export const getBedrockExtraBodyParamsBetas = memoize(
   (model: string): string[] => {
     const modelBetas = getAllModelBetas(model)
     return modelBetas.filter(b => BEDROCK_EXTRA_PARAMS_HEADERS.has(b))
   },
+  modelMemoKey,
 )
 
 /**

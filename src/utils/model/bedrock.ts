@@ -3,6 +3,12 @@ import { refreshAndGetAwsCredentials } from '../auth.js'
 import { getAWSRegion, isEnvTruthy } from '../envUtils.js'
 import { logError } from '../log.js'
 import { getAWSClientProxyConfig } from '../proxy.js'
+import {
+  inferenceProfileKey,
+  isApplicationInferenceProfile,
+  recordInferenceProfileBackingModel,
+} from './inferenceProfileBacking.js'
+import { type APIProvider, getAPIProvider } from './providers.js'
 
 export const getBedrockInferenceProfiles = memoize(async function (): Promise<
   string[]
@@ -190,14 +196,44 @@ export const getInferenceProfileBackingModel = memoize(async function (
     // Extract model name from ARN
     // ARN format: arn:aws:bedrock:region:account:foundation-model/model-name
     const lastSlashIndex = primaryModel.modelArn.lastIndexOf('/')
-    return lastSlashIndex >= 0
-      ? primaryModel.modelArn.substring(lastSlashIndex + 1)
-      : primaryModel.modelArn
+    const backingModel =
+      lastSlashIndex >= 0
+        ? primaryModel.modelArn.substring(lastSlashIndex + 1)
+        : primaryModel.modelArn
+    // Make the resolution visible to the synchronous registry lookups
+    // (getCanonicalName) that decide per-model request parameters.
+    recordInferenceProfileBackingModel(profileId, backingModel)
+    return backingModel
   } catch (error) {
     logError(error as Error)
     return null
   }
 })
+
+/**
+ * Resolve the model a Bedrock request will actually run on, before anything
+ * decides per-model request parameters from the model string. For an
+ * application inference profile ARN this is the profile's backing model, and
+ * as a side effect getCanonicalName starts answering for the ARN too, so every
+ * registry lookup on the request path (thinking, temperature, tool_choice,
+ * effort, betas) sees the real model.
+ *
+ * One GetInferenceProfile call per profile per process: the lookup is
+ * memoized, including a failed lookup (null). On failure the model string is
+ * returned unchanged and callers behave as they did before this existed. Any
+ * other model, or any other provider, returns immediately with no I/O.
+ */
+export async function resolveBedrockRequestModel(
+  model: string,
+  provider: APIProvider = getAPIProvider(),
+): Promise<string> {
+  if (provider !== 'bedrock' || !isApplicationInferenceProfile(model)) {
+    return model
+  }
+  return (
+    (await getInferenceProfileBackingModel(inferenceProfileKey(model))) ?? model
+  )
+}
 
 /**
  * Check if a model ID is a foundation model (e.g., "anthropic.claude-sonnet-4-5-20250929-v1:0")

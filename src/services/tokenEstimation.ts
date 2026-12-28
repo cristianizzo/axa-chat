@@ -14,6 +14,7 @@ import {
   createBedrockRuntimeClient,
   getInferenceProfileBackingModel,
   isFoundationModel,
+  resolveBedrockRequestModel,
 } from '../utils/model/bedrock.js'
 import {
   getCanonicalName,
@@ -163,6 +164,8 @@ export async function countMessagesTokensWithAPI(
   return withTokenCountVCR(messages, tools, async () => {
     try {
       const model = getMainLoopModel()
+      // Resolve an application inference profile before the betas are chosen.
+      await resolveBedrockRequestModel(model)
       const betas = getModelBetas(model)
       const containsThinking = hasThinkingBlocks(messages)
 

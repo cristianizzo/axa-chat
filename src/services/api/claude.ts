@@ -204,7 +204,7 @@ import { count } from '../../utils/array.js'
 import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
 import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
-import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
+import { resolveBedrockRequestModel } from '../../utils/model/bedrock.js'
 import {
   acceptsBudgetThinking,
   isAlwaysOnThinkingModel,
@@ -1076,12 +1076,12 @@ async function* queryModel(
   // Also naturally handles rollback/undo since removed messages won't be in the array.
   const previousRequestId = getPreviousRequestIdFromMessages(messages)
 
-  const resolvedModel =
-    getAPIProvider() === 'bedrock' &&
-    options.model.includes('application-inference-profile')
-      ? ((await getInferenceProfileBackingModel(options.model)) ??
-        options.model)
-      : options.model
+  // Before any per-model request parameter is decided: for a Bedrock
+  // application inference profile this resolves the backing model (once per
+  // profile per process), after which getCanonicalName(options.model) answers
+  // for it, so thinking, temperature, tool_choice, effort and betas below
+  // follow the real model rather than an unregistered ARN's defaults.
+  const resolvedModel = await resolveBedrockRequestModel(options.model)
 
   queryCheckpoint('query_tool_schema_build_start')
   const isAgenticQuery =

@@ -631,3 +631,225 @@ describe('Bedrock token count with an application inference profile', () => {
     expect((countBodies[0]!.thinking as { type: string }).type).toBe('enabled')
   })
 })
+
+/**
+ * The main request builder, sideQuery and the auto-mode classifier on Bedrock
+ * with an application inference profile ARN as the model. The ARN names no
+ * model; every per-model rule (thinking type, temperature, forced tool_choice)
+ * has to come from the profile's backing model, resolved through
+ * GetInferenceProfile before the request is built.
+ *
+ * A local server answers GetInferenceProfile (the AWS SDK control-plane
+ * client, which does not go through fetch) and counts the lookups; the
+ * Messages request itself goes through the capturing fetch. Each test uses its
+ * own profile ID, because the lookup is memoized per process on purpose.
+ */
+describe('Bedrock application inference profile on the request path', () => {
+  type Stub = { lookups: string[]; arn: (id: string) => string }
+  async function withProfileStub(
+    backingByProfile: Record<string, string | null>,
+    fn: (stub: Stub) => Promise<void>,
+  ) {
+    const lookups: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = decodeURIComponent(new URL(req.url).pathname)
+        const m = path.match(/^\/inference-profiles\/(.+)$/)
+        if (req.method === 'GET' && m) {
+          const id = m[1]!.slice(m[1]!.lastIndexOf('/') + 1)
+          lookups.push(id)
+          const backing = backingByProfile[id]
+          if (!backing) {
+            // A 4xx, which the SDK does not retry, so `lookups` counts our
+            // calls rather than its retry attempts.
+            return new Response('{"message":"denied"}', {
+              status: 403,
+              headers: { 'x-amzn-errortype': 'AccessDeniedException' },
+            })
+          }
+          return Response.json({
+            inferenceProfileId: id,
+            models: [
+              {
+                modelArn: `arn:aws:bedrock:us-east-1::foundation-model/${backing}`,
+              },
+            ],
+          })
+        }
+        return new Response('unexpected', { status: 404 })
+      },
+    })
+    try {
+      process.env.CLAUDE_CODE_USE_BEDROCK = '1'
+      process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH = '1'
+      process.env.ANTHROPIC_BEDROCK_BASE_URL = `http://127.0.0.1:${server.port}`
+      process.env.AWS_REGION = 'us-east-1'
+      await fn({
+        lookups,
+        arn: id =>
+          `arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/${id}`,
+      })
+    } finally {
+      server.stop(true)
+    }
+  }
+
+  async function mainRequest(
+    model: string,
+    thinkingConfig: { type: 'disabled' } | { type: 'adaptive' },
+  ) {
+    installCapturingFetch('done')
+    process.env.CLAUDE_CODE_TEST_FIXTURES_ROOT = mkdtempSync(
+      join(tmpdir(), 'axa-reqcompat-vcr-'),
+    )
+    await queryModelWithoutStreaming({
+      messages: [],
+      systemPrompt: asSystemPrompt(['test']),
+      thinkingConfig,
+      tools: [],
+      signal: new AbortController().signal,
+      options: {
+        getToolPermissionContext: async () => getEmptyToolPermissionContext(),
+        model,
+        toolChoice: { type: 'tool', name: 'web_search' },
+        isNonInteractiveSession: true,
+        hasAppendSystemPrompt: false,
+        temperatureOverride: 0,
+        agents: [],
+        querySource: 'skill_improvement_apply',
+        mcpTools: [],
+      },
+    } as never)
+    expect(sentBodies.length).toBeGreaterThan(0)
+    return sentBodies.at(-1)!
+  }
+
+  test('main builder: Opus 5.6 profile gets adaptive thinking, no temperature, no forced tool', async () => {
+    await withProfileStub(
+      { opus56main: 'anthropic.claude-opus-5-6' },
+      async ({ arn, lookups }) => {
+        const body = await mainRequest(arn('opus56main'), { type: 'disabled' })
+        expect(body.thinking).toEqual({ type: 'adaptive' })
+        expect('temperature' in body).toBe(false)
+        expect(body.tool_choice).toEqual({ type: 'auto' })
+
+        // Cached: a second turn on the same profile makes no second lookup.
+        await mainRequest(arn('opus56main'), { type: 'disabled' })
+        expect(lookups).toEqual(['opus56main'])
+      },
+    )
+  })
+
+  test.each([
+    // Opus 5 rejects a budget, so the opt-out cannot apply.
+    ['opus5optout', 'anthropic.claude-opus-5-v1:0', 'adaptive'],
+    // Control: Opus 4.6 accepts a budget and honours the opt-out.
+    ['opus46optout', 'anthropic.claude-opus-4-6-v1:0', 'enabled'],
+  ] as const)(
+    'main builder with DISABLE_ADAPTIVE: %s (%s) sends %s thinking',
+    async (id, backing, type) => {
+      process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = '1'
+      await withProfileStub({ [id]: backing }, async ({ arn }) => {
+        const body = await mainRequest(arn(id), { type: 'adaptive' })
+        const thinking = body.thinking as {
+          type: string
+          budget_tokens?: number
+        }
+        expect(thinking.type).toBe(type)
+        if (type === 'enabled') {
+          expect(thinking.budget_tokens).toBeGreaterThan(0)
+        }
+      })
+    },
+  )
+
+  async function sideRequest(model: string) {
+    installCapturingFetch('ok')
+    await sideQuery({
+      model,
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [
+        {
+          name: 'explain_command',
+          description: 'x',
+          input_schema: { type: 'object' as const, properties: {} },
+        },
+      ],
+      tool_choice: { type: 'tool', name: 'explain_command' },
+      temperature: 0,
+      maxRetries: 0,
+      querySource: 'permission_explainer',
+    })
+    expect(sentBodies).toHaveLength(1)
+    return sentBodies[0]!
+  }
+
+  test('sideQuery: Opus 5.6 profile drops temperature and the forced tool', async () => {
+    await withProfileStub(
+      { opus56side: 'anthropic.claude-opus-5-6' },
+      async ({ arn }) => {
+        const body = await sideRequest(arn('opus56side'))
+        expect('temperature' in body).toBe(false)
+        expect(body.tool_choice).toEqual({ type: 'auto' })
+      },
+    )
+  })
+
+  test('sideQuery control: Opus 4.6 profile keeps temperature 0 and the forced tool', async () => {
+    await withProfileStub(
+      { opus46side: 'anthropic.claude-opus-4-6-v1:0' },
+      async ({ arn }) => {
+        const body = await sideRequest(arn('opus46side'))
+        expect(body.temperature).toBe(0)
+        expect(body.tool_choice).toEqual({
+          type: 'tool',
+          name: 'explain_command',
+        })
+      },
+    )
+  })
+
+  test('classifier: Opus 5.6 profile takes the XML path (no tool_choice)', async () => {
+    await withProfileStub(
+      { opus56yolo: 'anthropic.claude-opus-5-6' },
+      async ({ arn }) => {
+        process.env.ANTHROPIC_MODEL = arn('opus56yolo')
+        installCapturingFetch('<block>no</block>')
+        await classifyYoloAction(
+          [],
+          formatActionForClassifier('Bash', { command: 'ls' }),
+          [
+            {
+              name: 'Bash',
+              aliases: [],
+              toAutoClassifierInput: (i: { command: string }) => i.command,
+            } as never,
+          ],
+          getEmptyToolPermissionContext(),
+          new AbortController().signal,
+        )
+        expect(sentBodies.length).toBeGreaterThan(0)
+        for (const body of sentBodies) {
+          expect('tool_choice' in body).toBe(false)
+          expect('temperature' in body).toBe(false)
+        }
+      },
+    )
+  })
+
+  test('a failed lookup falls back to the unresolved behaviour without throwing', async () => {
+    await withProfileStub({ brokenprofile: null }, async ({ arn, lookups }) => {
+      const body = await sideRequest(arn('brokenprofile'))
+      // Unregistered model string: the request goes out as it did before.
+      expect(body.temperature).toBe(0)
+      expect(body.tool_choice).toEqual({
+        type: 'tool',
+        name: 'explain_command',
+      })
+      // The failure is memoized too, so it is not retried every request.
+      await sideRequest(arn('brokenprofile'))
+      expect(lookups).toEqual(['brokenprofile'])
+    })
+  })
+})
