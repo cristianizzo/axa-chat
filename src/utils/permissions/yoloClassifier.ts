@@ -28,7 +28,9 @@ import { errorMessage } from '../errors.js'
 import { lazySchema } from '../lazySchema.js'
 import { extractTextContent } from '../messages.js'
 import { resolveAntModel } from '../model/antModels.js'
-import { getMainLoopModel } from '../model/model.js'
+import { getCanonicalName, getMainLoopModel } from '../model/model.js'
+import { isAlwaysOnThinkingModel } from '../model/registry.js'
+import { rejectsForcedToolUse } from '../model/requestCompat.js'
 import { getAutoModeConfig } from '../settings/settings.js'
 import { sideQuery } from '../sideQuery.js'
 import { jsonStringify } from '../slowOperations.js'
@@ -669,27 +671,40 @@ function replaceOutputFormatWithXml(systemPrompt: string): string {
  *
  * For most models: send { type: 'disabled' } via sideQuery's `thinking: false`.
  *
- * Models with alwaysOnThinking (declared in tengu_ant_model_override) default
- * to adaptive thinking server-side and reject `disabled` with a 400. For those:
+ * Models with alwaysOnThinking (declared in the public model registry, or in
+ * tengu_ant_model_override for ants) default to adaptive thinking server-side
+ * and reject `disabled` with a 400. The classifier model falls back to the
+ * main-loop model, so this covers the default Opus/Sonnet too. For those:
  * don't pass `thinking: false`, instead pad max_tokens so adaptive thinking
  * (observed 0–1114 tokens replaying go/ccshare/shawnm-20260310-202833) doesn't
  * exhaust the budget before <block> is emitted. Without headroom,
  * stop_reason=max_tokens yields an empty text response → parseXmlBlock('')
  * → null → "unparseable" → safe commands blocked.
  *
- * Returns [disableThinking, headroom] — tuple instead of named object so
- * property-name strings don't survive minification into external builds.
+ * Temperature travels with the thinking decision: the classifier wants
+ * temperature 0, but the API only accepts temperature 1 while thinking is on,
+ * so a model that keeps thinking on gets no temperature at all (the server
+ * default, 1). Sending 0 there is the same 400 as sending `disabled`. That is
+ * the thinking rule and holds for any model, including ant overrides the
+ * registry does not know. The separate rule that 4.7+ models accept only the
+ * default temperature even with thinking off is applied for every caller in
+ * sideQuery (utils/model/requestCompat.ts), not here.
+ *
+ * Returns [disableThinking, headroom, temperature] — tuple instead of named
+ * object so property-name strings don't survive minification into external
+ * builds.
  */
-function getClassifierThinkingConfig(
+export function getClassifierThinkingConfig(
   model: string,
-): [false | undefined, number] {
+): [false | undefined, number, 0 | undefined] {
   if (
-    process.env.USER_TYPE === 'ant' &&
-    resolveAntModel(model)?.alwaysOnThinking
+    isAlwaysOnThinkingModel(getCanonicalName(model)) ||
+    (process.env.USER_TYPE === 'ant' &&
+      resolveAntModel(model)?.alwaysOnThinking)
   ) {
-    return [undefined, 2048]
+    return [undefined, 2048, undefined]
   }
-  return [false, 0]
+  return [false, 0, 0]
 }
 
 /**
@@ -752,7 +767,8 @@ async function classifyYoloActionXml(
   let stage1MsgId: string | undefined
   let stage1Opts: Parameters<typeof sideQuery>[0] | undefined
   const overallStart = Date.now()
-  const [disableThinking, thinkingPadding] = getClassifierThinkingConfig(model)
+  const [disableThinking, thinkingPadding, classifierTemperature] =
+    getClassifierThinkingConfig(model)
 
   // Wrap transcript entries in <transcript> tags for the XML classifier.
   // Wrap all content (transcript + action) in <transcript> tags.
@@ -781,7 +797,7 @@ async function classifyYoloActionXml(
         max_tokens: (mode === 'fast' ? 256 : 64) + thinkingPadding,
         system: systemBlocks,
         skipSystemPromptPrefix: true,
-        temperature: 0,
+        temperature: classifierTemperature,
         thinking: disableThinking,
         messages: [
           ...prefixMessages,
@@ -868,7 +884,7 @@ async function classifyYoloActionXml(
       max_tokens: 4096 + thinkingPadding,
       system: systemBlocks,
       skipSystemPromptPrefix: true,
-      temperature: 0,
+      temperature: classifierTemperature,
       thinking: disableThinking,
       messages: [
         ...prefixMessages,
@@ -1107,8 +1123,13 @@ export async function classifyYoloAction(
 
   const model = getClassifierModel()
 
-  // Dispatch to 2-stage XML classifier if enabled via GrowthBook
-  if (isTwoStageClassifierEnabled()) {
+  // Dispatch to 2-stage XML classifier if enabled via GrowthBook, or when the
+  // model rejects the forced tool_choice the tool path below depends on (Opus
+  // and Sonnet 5.5+, Fable and Mythos 5.1+). sideQuery would downgrade that
+  // to `auto`, which cannot guarantee the verdict tool is called; the XML
+  // path asks for a text verdict instead, needs no tool_choice at all, and
+  // already blocks on any reply it cannot parse.
+  if (isTwoStageClassifierEnabled() || rejectsForcedToolUse(model)) {
     return classifyYoloActionXml(
       prefixMessages,
       systemPrompt,
@@ -1128,7 +1149,8 @@ export async function classifyYoloAction(
       getTwoStageMode(),
     )
   }
-  const [disableThinking, thinkingPadding] = getClassifierThinkingConfig(model)
+  const [disableThinking, thinkingPadding, classifierTemperature] =
+    getClassifierThinkingConfig(model)
   try {
     const start = Date.now()
     const sideQueryOpts = {
@@ -1142,7 +1164,7 @@ export async function classifyYoloAction(
         },
       ],
       skipSystemPromptPrefix: true,
-      temperature: 0,
+      temperature: classifierTemperature,
       thinking: disableThinking,
       messages: [
         ...prefixMessages,

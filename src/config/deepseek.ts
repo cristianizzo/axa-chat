@@ -69,8 +69,9 @@ export const DEFAULT_DEEPSEEK_MODEL: DeepSeekModelId = 'deepseek-v4-flash'
  * Claude families mapped onto their DeepSeek counterpart.
  *
  * Fable and Mythos take Pro alongside Opus: of the entries in MODEL_REGISTRY
- * they carry the most expensive pricingTier, 'tier_10_50', above every Opus
- * entry in it at 'tier_5_25'.
+ * they carry the most expensive pricing tiers ('tier_10_50', 'fable_51',
+ * 'fable_52': $8-$10 input per Mtok), above every Opus entry in it
+ * ('tier_5_25', 'opus_55': $4-$5).
  */
 export const CLAUDE_FAMILY_TO_DEEPSEEK_MODEL = {
   opus: 'deepseek-v4-pro',

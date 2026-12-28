@@ -162,7 +162,7 @@ import { getAgentContext } from 'src/utils/agentContext.js'
 import { isClaudeAISubscriber } from 'src/utils/auth.js'
 import {
   getToolSearchBetaHeader,
-  modelSupportsStructuredOutputs,
+  modelSendsStructuredOutputsBetaHeader,
   shouldIncludeFirstPartyOnlyBetas,
   shouldUseGlobalCacheScope,
 } from 'src/utils/betas.js'
@@ -205,6 +205,11 @@ import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
 import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
+import { isAlwaysOnThinkingModel } from '../../utils/model/registry.js'
+import {
+  resolveRequestTemperature,
+  resolveRequestToolChoice,
+} from '../../utils/model/requestCompat.js'
 import {
   normalizeModelStringForAPI,
   parseUserSpecifiedModel,
@@ -1638,12 +1643,13 @@ async function* queryModel(
     )
 
     // Merge outputFormat into extraBodyParams.output_config alongside effort
-    // Requires structured-outputs beta header per SDK (see parse() in messages.mjs)
+    // output_config.format is GA and needs no header; the beta header is still
+    // sent for the models that sent it before (registry
+    // structuredOutputsBetaHeader).
     if (options.outputFormat && !('format' in outputConfig)) {
       outputConfig.format = options.outputFormat as BetaJSONOutputFormat
-      // Add beta header if not already present and provider supports it
       if (
-        modelSupportsStructuredOutputs(options.model) &&
+        modelSendsStructuredOutputsBetaHeader(options.model) &&
         !betasParams.includes(STRUCTURED_OUTPUTS_BETA_HEADER)
       ) {
         betasParams.push(STRUCTURED_OUTPUTS_BETA_HEADER)
@@ -1656,18 +1662,19 @@ async function* queryModel(
       options.maxOutputTokensOverride ||
       getMaxOutputTokensForModel(options.model)
 
-    // Models with always-on thinking (e.g., Fable 5) reject { type: 'disabled' }
-    // and require adaptive thinking. Log warnings when user env vars are overridden.
-    const fableCanonical = getCanonicalName(options.model)
-    const isAlwaysOnThinking = fableCanonical === 'claude-fable-5' || fableCanonical === 'claude-fable-5-1' || fableCanonical === 'claude-fable-5-2'
+    // Models with always-on thinking (registry `alwaysOnThinking`: Fable 5.x,
+    // Mythos 5.x, Opus 5.5+, Sonnet 5.5+) reject { type: 'disabled' } and
+    // require adaptive thinking. Log warnings when user env vars are overridden.
+    const alwaysOnCanonical = getCanonicalName(options.model)
+    const isAlwaysOnThinking = isAlwaysOnThinkingModel(alwaysOnCanonical)
     if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING)) {
       logForDebugging(
-        'Fable 5 requires thinking to be enabled (API rejects disabled). Ignoring CLAUDE_CODE_DISABLE_THINKING. Use a different model to disable thinking.',
+        `${alwaysOnCanonical} requires thinking to be enabled (API rejects disabled). Ignoring CLAUDE_CODE_DISABLE_THINKING. Use a different model to disable thinking.`,
       )
     }
     if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)) {
       logForDebugging(
-        'Fable 5 requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.',
+        `${alwaysOnCanonical} requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.`,
       )
     }
     const hasThinking = isAlwaysOnThinking || (
@@ -1773,9 +1780,21 @@ async function* queryModel(
 
     // Only send temperature when thinking is disabled — the API requires
     // temperature: 1 when thinking is enabled, which is already the default.
-    const temperature = !hasThinking
-      ? (options.temperatureOverride ?? 1)
-      : undefined
+    // requestCompat then drops it for models that accept only the default
+    // (4.7 and later), where an override such as the hooks' 0 is a 400.
+    const temperature = resolveRequestTemperature(
+      options.model,
+      !hasThinking ? (options.temperatureOverride ?? 1) : undefined,
+    )
+    // A forced tool_choice is a 400 on some models; requestCompat downgrades
+    // it to auto. The instruction it returns is not added here: the one
+    // caller that forces a tool through this path (WebSearchTool) already
+    // asks for the search in its own prompt, and runs the same prompt
+    // unforced on its other branch.
+    const toolChoice = resolveRequestToolChoice(
+      options.model,
+      options.toolChoice,
+    ).toolChoice
 
     lastRequestBetas = betasParams
 
@@ -1808,7 +1827,7 @@ async function* queryModel(
       ),
       system,
       tools: allTools,
-      tool_choice: options.toolChoice,
+      tool_choice: toolChoice,
       ...(useBetas && { betas: betasParams }),
       metadata: getAPIMetadata(),
       max_tokens: maxOutputTokens,
@@ -1844,7 +1863,8 @@ async function* queryModel(
       logAPIQuery({
         model: options.model,
         messagesLength: logMessagesLength,
-        temperature: options.temperatureOverride ?? 1,
+        // What was sent; an omitted temperature is the server default, 1.
+        temperature: queryParams.temperature ?? 1,
         betas: logBetas,
         permissionMode: permissionContext.mode,
         querySource: options.querySource,

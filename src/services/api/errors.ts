@@ -987,6 +987,22 @@ function get3PModelFallbackSuggestion(model: string): string | undefined {
   }
   // @[MODEL LAUNCH]: Add a fallback suggestion chain for the new model → previous version for 3P
   const m = model.toLowerCase()
+  // If the failing model looks like an Opus 5.6 variant, suggest Opus 5.5
+  if (m.includes('opus-5-6') || m.includes('opus_5_6')) {
+    return getModelStrings().opus55
+  }
+  // If the failing model looks like a Sonnet 5.6 variant, suggest Sonnet 5.5
+  if (m.includes('sonnet-5-6') || m.includes('sonnet_5_6')) {
+    return getModelStrings().sonnet55
+  }
+  // If the failing model looks like a Mythos 5.2 variant, suggest Mythos 5.1
+  if (m.includes('mythos-5-2') || m.includes('mythos_5_2')) {
+    return getModelStrings().mythos51
+  }
+  // If the failing model looks like a Mythos 5.1 variant, suggest Mythos 5
+  if (m.includes('mythos-5-1') || m.includes('mythos_5_1')) {
+    return getModelStrings().mythos5
+  }
   // If the failing model looks like a Fable 5.2 variant, suggest Fable 5.1
   if (m.includes('fable-5-2') || m.includes('fable_5_2')) {
     return getModelStrings().fable51

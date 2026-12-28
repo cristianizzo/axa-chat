@@ -9,7 +9,7 @@ import { getOllamaAuth, isOllamaSubscriber, setOllamaModel } from 'src/utils/aut
 import { Box, Text, useInput } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { useAppState, useSetAppState } from '../state/AppState.js';
-import { convertEffortValueToLevel, type EffortLevel, getDefaultEffortForModel, modelSupportsEffort, modelSupportsMaxEffort, resolvePickerEffortPersistence, toPersistableEffort } from '../utils/effort.js';
+import { convertEffortValueToLevel, type EffortLevel, getModelDefaultEffortLevel, modelSupportsEffort, modelSupportsMaxEffort, resolvePickerEffortPersistence, toPersistableEffort } from '../utils/effort.js';
 import { getDefaultMainLoopModel, type ModelSetting, modelDisplayString, parseUserSpecifiedModel } from '../utils/model/model.js';
 import { getModelPickerOptions, getModelFamilies, FAMILY_PREFIX, type ModelFamily } from '../utils/model/modelOptions.js';
 import { isModelAllowed } from '../utils/model/modelAllowlist.js';
@@ -675,7 +675,7 @@ function EffortLevelIndicator(t0) {
 function cycleEffortLevel(current: EffortLevel, direction: 'left' | 'right', includeMax: boolean): EffortLevel {
   const levels: EffortLevel[] = includeMax ? ['low', 'medium', 'high', 'max'] : ['low', 'medium', 'high'];
   // If the current level isn't in the cycle (e.g. 'max' after switching to a
-  // non-Opus model), clamp to 'high'.
+  // model without max effort), clamp to 'high'.
   const idx = levels.indexOf(current);
   const currentIndex = idx !== -1 ? idx : levels.indexOf('high');
   if (direction === 'right') {
@@ -686,6 +686,5 @@ function cycleEffortLevel(current: EffortLevel, direction: 'left' | 'right', inc
 }
 function getDefaultEffortLevelForOption(value?: string): EffortLevel {
   const resolved = resolveOptionModel(value) ?? getDefaultMainLoopModel();
-  const defaultValue = getDefaultEffortForModel(resolved);
-  return defaultValue !== undefined ? convertEffortValueToLevel(defaultValue) : 'high';
+  return getModelDefaultEffortLevel(resolved);
 }

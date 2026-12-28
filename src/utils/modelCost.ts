@@ -106,7 +106,28 @@ export const COST_TIER_10_50 = {
   webSearchRequests: 0.01,
 } as const satisfies ModelCosts
 
-// Pricing for Opus 5.5: $4 input / $20 output per Mtok. Distinct from
+// Pricing for Fable 5.1 and Mythos 5.1: $10 input / $50 output per Mtok.
+// Same input/output as COST_TIER_10_50 (Fable 5 / Mythos 5), but cache reads
+// are 2.5% of input ($0.25) rather than 10% ($1), so it is its own tier.
+export const COST_FABLE_5_1 = {
+  inputTokens: 10,
+  outputTokens: 50,
+  promptCacheWriteTokens: 12.5,
+  promptCacheReadTokens: 0.25,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Pricing for Fable 5.2 and Mythos 5.2: $8 input / $40 output per Mtok,
+// cache write $10, cache read $0.20 (2.5% of input).
+export const COST_FABLE_5_2 = {
+  inputTokens: 8,
+  outputTokens: 40,
+  promptCacheWriteTokens: 10,
+  promptCacheReadTokens: 0.2,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Pricing for Opus 5.5 and Opus 5.6: $4 input / $20 output per Mtok. Distinct from
 // COST_TIER_5_25 (Opus 4.5+) — both input/output and cache-read numbers
 // differ, so this cannot reuse an existing tier.
 export const COST_OPUS_5_5 = {
@@ -117,7 +138,7 @@ export const COST_OPUS_5_5 = {
   webSearchRequests: 0.01,
 } as const satisfies ModelCosts
 
-// Pricing for Sonnet 5.5: $2 input / $10 output per Mtok. Looks like
+// Pricing for Sonnet 5.5 and Sonnet 5.6: $2 input / $10 output per Mtok. Looks like
 // COST_TIER_2_10 (Sonnet 5) at a glance, but the cache-read price differs
 // ($0.10 vs $0.20), so it is kept as its own tier rather than reused.
 export const COST_SONNET_5_5 = {
@@ -171,6 +192,8 @@ export const PRICING_TIER_COSTS: Record<PricingTier, ModelCosts> = {
   tier_5_25: COST_TIER_5_25,
   tier_15_75: COST_TIER_15_75,
   tier_10_50: COST_TIER_10_50,
+  fable_51: COST_FABLE_5_1,
+  fable_52: COST_FABLE_5_2,
   haiku_35: COST_HAIKU_35,
   haiku_45: COST_HAIKU_45,
   opus_55: COST_OPUS_5_5,

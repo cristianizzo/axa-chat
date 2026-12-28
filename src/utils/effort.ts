@@ -73,7 +73,8 @@ export function modelSupportsEffort(model: string): boolean {
 }
 
 // @[MODEL LAUNCH]: Add the new model to the allowlist if it supports 'max' effort.
-// Per API docs, 'max' effort is supported on Opus models (4.6+).
+// Per the effort docs, 'max' is supported on every Claude 4.7+ model plus Opus
+// 4.6, Sonnet 4.6 and Mythos Preview (registry maxEffort).
 export function modelSupportsMaxEffort(model: string): boolean {
   const supported3P = get3PModelCapabilityOverride(model, 'max_effort')
   if (supported3P !== undefined) {
@@ -190,7 +191,7 @@ export function resolveAppliedEffort(
   }
   const resolved =
     envOverride ?? appStateEffortValue ?? getDefaultEffortForModel(model)
-  // API rejects 'max' on non-Opus-4.6 models — downgrade to 'high'.
+  // The API rejects 'max' on models without max effort — downgrade to 'high'.
   if (resolved === 'max' && !modelSupportsMaxEffort(model)) {
     return 'high'
   }
@@ -198,23 +199,49 @@ export function resolveAppliedEffort(
 }
 
 /**
- * Resolve the effort level to show the user. Wraps resolveAppliedEffort
- * with the 'high' fallback (what the API uses when no effort param is sent).
+ * The effort level the API applies when no effort parameter is sent: the
+ * model's published default from the registry (e.g. 'medium' on Opus/Sonnet
+ * 5.6), else 'high'. Every "what is the default" display goes through this so
+ * the status bar, /effort and the /model picker cannot disagree.
+ */
+export function getApiDefaultEffortLevel(model: string): EffortLevel {
+  return getModelDescriptor(getCanonicalName(model))?.apiDefaultEffort ?? 'high'
+}
+
+/**
+ * The effort a model runs at with nothing chosen by the user: our own default
+ * for it if we send one, otherwise the API's default. Ignores appState and the
+ * env override — it answers "what is this model's default", which is what the
+ * /model picker shows before the user toggles anything.
+ */
+export function getModelDefaultEffortLevel(model: string): EffortLevel {
+  const ours = getDefaultEffortForModel(model)
+  return ours !== undefined
+    ? convertEffortValueToLevel(ours)
+    : getApiDefaultEffortLevel(model)
+}
+
+/**
+ * Resolve the effort level to show the user. Wraps resolveAppliedEffort with
+ * getApiDefaultEffortLevel for the case where no effort param is sent.
  * Single source of truth for the status bar and /effort output (CC-1088).
  */
 export function getDisplayedEffortLevel(
   model: string,
   appStateEffort: EffortValue | undefined,
 ): EffortLevel {
-  const resolved = resolveAppliedEffort(model, appStateEffort) ?? 'high'
-  return convertEffortValueToLevel(resolved)
+  const resolved = resolveAppliedEffort(model, appStateEffort)
+  return resolved !== undefined
+    ? convertEffortValueToLevel(resolved)
+    : getApiDefaultEffortLevel(model)
 }
 
 /**
  * Build the ` with {level} effort` suffix shown in Logo/Spinner.
  * Returns empty string if the user hasn't explicitly set an effort value.
  * Delegates to resolveAppliedEffort() so the displayed level matches what
- * the API actually receives (including max→high clamp for non-Opus models).
+ * the API actually receives (including the max→high clamp for models without
+ * max effort).
  */
 export function getEffortSuffix(
   model: string,
@@ -354,7 +381,8 @@ export function getDefaultEffortForModel(
     return 'medium'
   }
 
-  // Fallback to undefined, which means we don't set an effort level. This
-  // should resolve to high effort level in the API.
+  // Fallback to undefined, which means we don't set an effort level and the
+  // API applies the model's own default ('high' on most models; 'medium' on
+  // e.g. Opus/Sonnet 5.6 — see the registry's apiDefaultEffort).
   return undefined
 }

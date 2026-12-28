@@ -154,6 +154,18 @@ function get3PFallbackSuggestion(model: string): string | undefined {
     return undefined
   }
   const lowerModel = model.toLowerCase()
+  if (lowerModel.includes('opus-5-6') || lowerModel.includes('opus_5_6')) {
+    return getModelStrings().opus55
+  }
+  if (lowerModel.includes('sonnet-5-6') || lowerModel.includes('sonnet_5_6')) {
+    return getModelStrings().sonnet55
+  }
+  if (lowerModel.includes('mythos-5-2') || lowerModel.includes('mythos_5_2')) {
+    return getModelStrings().mythos51
+  }
+  if (lowerModel.includes('mythos-5-1') || lowerModel.includes('mythos_5_1')) {
+    return getModelStrings().mythos5
+  }
   if (lowerModel.includes('fable-5-2') || lowerModel.includes('fable_5_2')) {
     return getModelStrings().fable51
   }

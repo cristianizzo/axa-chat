@@ -16,6 +16,17 @@
  * low numbers as if they were the upstream Claude Code version fails it even
  * though nothing about this fork's actual model/tool support is behind.
  *
+ * 2026-12: raised to 2.1.354 *pre-emptively*, without an observed 400, because
+ * Opus/Sonnet 5.6 became the default models and a gate on them would fail every
+ * session's first request. The floor cannot be probed: the gate only fires on
+ * an authenticated request. 2.1.354 was chosen because it is the first upstream
+ * release whose binary contains the claude-opus-5-6 / claude-sonnet-5-6 IDs
+ * (2.1.353 has neither), published on the 5.6 launch day. The one checked
+ * precedent fits: the Fable 5.2 floor, 2.1.290, is a build that does not
+ * contain claude-fable-5-2 at all, so that floor sat at or below the release
+ * that shipped its model. If a 5.6 request still returns
+ * claude_code_version_too_old, the error states the real floor; use it.
+ *
  * This must be bumped whenever Anthropic raises that server-side minimum
  * again (the error message states the current floor) — there is no way to
  * discover the new floor except hitting a 400 like this one, so treat any
@@ -41,4 +52,4 @@
  * constants/system.ts would recreate the exact circular-dependency shape
  * constants/system.ts's own header says it was extracted to avoid.
  */
-export const ANTHROPIC_COMPAT_CLAUDE_CODE_VERSION = '2.1.290'
+export const ANTHROPIC_COMPAT_CLAUDE_CODE_VERSION = '2.1.354'
