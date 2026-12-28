@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeEach,
   describe,
   expect,
@@ -100,6 +101,9 @@ const {
   resolveBedrockRequestModel,
 } = await import('./bedrock.js')
 const { toolToAPISchema } = await import('../api.js')
+const { getCanonicalName } = await import('./model.js')
+const { setFlagSettingsInline } = await import('../../bootstrap/state.js')
+const { resetSettingsCache } = await import('../settings/settingsCache.js')
 const { clearToolSchemaCache } = await import('../toolSchemaCache.js')
 const { getGlobalConfig, saveGlobalConfig } = await import('../config.js')
 const { z } = await import('zod/v4')
@@ -920,6 +924,56 @@ describe('Bedrock application inference profile on the request path', () => {
         setSystemTime()
       }
     })
+  })
+
+  test('two concurrent requests share one GetInferenceProfile call', async () => {
+    await withProfileStub(
+      { concurrentprofile: 'anthropic.claude-opus-5-6' },
+      async ({ arn, lookups }) => {
+        const [a, b] = await Promise.all([
+          resolveBedrockRequestModel(arn('concurrentprofile')),
+          resolveBedrockRequestModel(`${arn('concurrentprofile')}[1m]`),
+        ])
+        expect(a).toBe('anthropic.claude-opus-5-6')
+        expect(b).toBe('anthropic.claude-opus-5-6')
+        expect(lookups).toEqual(['concurrentprofile'])
+      },
+    )
+  })
+
+  // An explicit modelOverrides entry outranks the resolved backing model, and
+  // the [1m] tag must not change which one wins. Here the profile is really
+  // backed by Opus 4.6 and the user's override says Opus 5.6.
+  describe('modelOverrides vs the resolved backing model', () => {
+    afterEach(() => {
+      setFlagSettingsInline(null)
+      resetSettingsCache()
+    })
+
+    test.each([
+      // [profile id, override (keyed by spelling), expected for arn, for arn[1m]]
+      ['precplain', 'plain', 'claude-opus-5-6', 'claude-opus-5-6'],
+      // Control: no override, so the backing model answers for both.
+      ['precnone', 'none', 'claude-opus-4-6', 'claude-opus-4-6'],
+    ] as const)(
+      '%s: override on %s ARN -> arn=%s, arn[1m]=%s',
+      async (id, override, plainExpected, taggedExpected) => {
+        await withProfileStub(
+          { [id]: 'anthropic.claude-opus-4-6-v1:0' },
+          async ({ arn }) => {
+            if (override === 'plain') {
+              setFlagSettingsInline({
+                modelOverrides: { 'claude-opus-5-6': arn(id) },
+              })
+              resetSettingsCache()
+            }
+            await resolveBedrockRequestModel(arn(id))
+            expect(getCanonicalName(arn(id))).toBe(plainExpected)
+            expect(getCanonicalName(`${arn(id)}[1m]`)).toBe(taggedExpected)
+          },
+        )
+      },
+    )
   })
 
   // countTokensViaHaikuFallback picks its own model (Sonnet on Bedrock when

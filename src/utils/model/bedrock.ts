@@ -194,15 +194,29 @@ export function getInferenceProfileBackingModel(
   if (cached && (cached.retryAt === undefined || Date.now() < cached.retryAt)) {
     return cached.result
   }
+  // lookUpInferenceProfileBackingModel catches its own errors today. The
+  // catch here keeps that true if it ever stops doing so: a rejection would
+  // otherwise be stored with no retryAt (cached for good), rethrown to every
+  // caller, and left unhandled on the bookkeeping chain below.
   const entry: { result: Promise<string | null>; retryAt?: number } = {
-    result: lookUpInferenceProfileBackingModel(profileId),
+    result: lookUpInferenceProfileBackingModel(profileId).catch(
+      (error: unknown) => {
+        logError(error as Error)
+        return null
+      },
+    ),
   }
   inferenceProfileLookups.set(profileId, entry)
-  void entry.result.then(backingModel => {
-    if (backingModel === null) {
+  void entry.result.then(
+    backingModel => {
+      if (backingModel === null) {
+        entry.retryAt = Date.now() + INFERENCE_PROFILE_RETRY_MS
+      }
+    },
+    () => {
       entry.retryAt = Date.now() + INFERENCE_PROFILE_RETRY_MS
-    }
-  })
+    },
+  )
   return entry.result
 }
 
