@@ -55,6 +55,8 @@ const ENV_KEYS = [
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+  'ANTHROPIC_BEDROCK_BASE_URL',
+  'AWS_REGION',
   'ANTHROPIC_MODEL',
   'CLAUDE_CODE_TEST_FIXTURES_ROOT',
   'CLAUDE_CODE_DISABLE_THINKING',
@@ -536,5 +538,96 @@ describe('token count request shape', () => {
   ] as const)('%s counts with %s thinking', async (model, type) => {
     const body = await count(model)
     expect((body.thinking as { type: string }).type).toBe(type)
+  })
+})
+
+/**
+ * Bedrock counts through the AWS SDK, not fetch. A local server stands in for
+ * both Bedrock endpoints the path calls: GetInferenceProfile (control plane,
+ * resolves an application inference profile to its backing model) and
+ * CountTokens (runtime, carries the request body under test). An application
+ * profile ARN names no model, so only the resolved backing model can tell the
+ * registry whether a budget is accepted.
+ */
+describe('Bedrock token count with an application inference profile', () => {
+  async function countViaProfile(profileId: string, backingModel: string) {
+    const countBodies: Array<Record<string, unknown>> = []
+    const countedModelIds: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const path = decodeURIComponent(new URL(req.url).pathname)
+        if (req.method === 'GET' && path.startsWith('/inference-profiles/')) {
+          return Response.json({
+            inferenceProfileId: profileId,
+            models: [
+              {
+                modelArn: `arn:aws:bedrock:us-east-1::foundation-model/${backingModel}`,
+              },
+            ],
+          })
+        }
+        const m = path.match(/^\/model\/(.+)\/count-tokens$/)
+        if (req.method === 'POST' && m) {
+          countedModelIds.push(m[1]!)
+          const { input } = (await req.json()) as {
+            input: { invokeModel: { body: string } }
+          }
+          countBodies.push(
+            JSON.parse(Buffer.from(input.invokeModel.body, 'base64').toString()),
+          )
+          return Response.json({ inputTokens: 42 })
+        }
+        return new Response('unexpected', { status: 404 })
+      },
+    })
+    try {
+      process.env.CLAUDE_CODE_USE_BEDROCK = '1'
+      process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH = '1'
+      process.env.ANTHROPIC_BEDROCK_BASE_URL = `http://127.0.0.1:${server.port}`
+      process.env.AWS_REGION = 'us-east-1'
+      process.env.ANTHROPIC_MODEL = `arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/${profileId}`
+      process.env.CLAUDE_CODE_TEST_FIXTURES_ROOT = mkdtempSync(
+        join(tmpdir(), 'axa-reqcompat-vcr-'),
+      )
+      const tokens = await countMessagesTokensWithAPI(
+        [
+          { role: 'user', content: 'hi' },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'hm', signature: 'sig' },
+              { type: 'text', text: 'hello' },
+            ],
+          },
+          { role: 'user', content: 'again' },
+        ],
+        [],
+      )
+      return { tokens, countBodies, countedModelIds }
+    } finally {
+      server.stop(true)
+    }
+  }
+
+  test('a profile backed by Opus 5 counts with adaptive thinking', async () => {
+    const { tokens, countBodies, countedModelIds } = await countViaProfile(
+      'opus5profile',
+      'anthropic.claude-opus-5-v1:0',
+    )
+    expect(countedModelIds).toEqual(['anthropic.claude-opus-5-v1:0'])
+    expect(countBodies).toHaveLength(1)
+    expect(countBodies[0]!.thinking).toEqual({ type: 'adaptive' })
+    expect(tokens).toBe(42)
+  })
+
+  // Control: same path, a backing model that accepts a budget keeps one.
+  test('a profile backed by Opus 4.6 counts with a thinking budget', async () => {
+    const { countBodies } = await countViaProfile(
+      'opus46profile',
+      'anthropic.claude-opus-4-6-v1:0',
+    )
+    expect(countBodies).toHaveLength(1)
+    expect((countBodies[0]!.thinking as { type: string }).type).toBe('enabled')
   })
 })

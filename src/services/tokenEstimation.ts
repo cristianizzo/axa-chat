@@ -479,8 +479,11 @@ async function countTokensWithBedrock({
       max_tokens: containsThinking ? TOKEN_COUNT_MAX_TOKENS : 1,
       ...(tools.length > 0 && { tools }),
       ...(betas.length > 0 && { anthropic_beta: betas }),
+      // The resolved backing model, not `model`: an application inference
+      // profile ARN carries no model name, so the registry would miss it and
+      // send a budget to a model that rejects one (a 400, i.e. a null count).
       ...(containsThinking && {
-        thinking: tokenCountThinkingParam(model),
+        thinking: tokenCountThinkingParam(modelId),
       }),
     }
 

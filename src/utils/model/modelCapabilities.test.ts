@@ -48,7 +48,10 @@ const {
   modelSupportsMaxEffort,
   resolveAppliedEffort,
   getApiDefaultEffortLevel,
+  getDefaultEffortForModel,
+  getModelDefaultEffortLevel,
 } = await import('../effort.js')
+const { isUltrathinkEnabled } = await import('../thinking.js')
 const { modelSupportsStructuredOutputs, modelSendsStructuredOutputsBetaHeader } =
   await import('../betas.js')
 const { STRUCTURED_OUTPUTS_BETA_HEADER } = await import(
@@ -223,6 +226,52 @@ describe('effort support', () => {
     '%s takes no effort (control)',
     m => {
       expect(modelSupportsEffort(m)).toBe(false)
+    },
+  )
+})
+
+/**
+ * Session default effort with no /effort and no env override. Under the
+ * ULTRATHINK build flag (on in release and dev-full builds; the
+ * tengu_turtle_carbon gate defaults on) every effort-capable model defaults
+ * to medium and the `ultrathink` keyword requests high; with it off nothing
+ * is sent and the API default applies. Opus 4.5 is in the same population as
+ * its effort-capable peers, both ways.
+ *
+ * ULTRATHINK is a compile-time `feature()`, so one run covers one arm. Plain
+ * `bun test` runs it off; run `bun test --feature=ULTRATHINK` for the arm
+ * release builds ship.
+ */
+describe('default effort, ULTRATHINK flag', () => {
+  const EFFORT_PEERS = [
+    'claude-opus-4-5',
+    'claude-opus-4-6',
+    'claude-sonnet-4-6',
+    'claude-opus-4-7',
+    'claude-opus-5',
+    'claude-opus-5-6',
+  ]
+
+  test.each(EFFORT_PEERS)('%s follows the flag like its peers', m => {
+    expect(getDefaultEffortForModel(m)).toBe(
+      isUltrathinkEnabled() ? 'medium' : undefined,
+    )
+  })
+
+  test('Opus 4.5 sends medium under the flag, nothing (API high) without', () => {
+    const on = isUltrathinkEnabled()
+    expect(resolveAppliedEffort('claude-opus-4-5', undefined)).toBe(
+      on ? 'medium' : undefined,
+    )
+    expect(getModelDefaultEffortLevel('claude-opus-4-5')).toBe(
+      on ? 'medium' : 'high',
+    )
+  })
+
+  test.each(['claude-haiku-4-5', 'claude-sonnet-4-5'])(
+    '%s gets no default under either arm (control)',
+    m => {
+      expect(getDefaultEffortForModel(m)).toBeUndefined()
     },
   )
 })
