@@ -163,6 +163,22 @@ export function modelSupportsStructuredOutputs(model: string): boolean {
   )
 }
 
+/**
+ * Whether to send STRUCTURED_OUTPUTS_BETA_HEADER with a structured-outputs
+ * request. Separate from {@link modelSupportsStructuredOutputs}, which answers
+ * whether the feature (including `strict: true` on tools) may be used at all:
+ * the feature is GA and needs no header, so the registry keeps the header on
+ * only the models that sent it before the two were split. Unregistered models
+ * keep the old coupling, header whenever the feature is supported.
+ */
+export function modelSendsStructuredOutputsBetaHeader(model: string): boolean {
+  if (!modelSupportsStructuredOutputs(model)) {
+    return false
+  }
+  const descriptor = getModelDescriptor(getCanonicalName(model))
+  return descriptor ? descriptor.structuredOutputsBetaHeader : true
+}
+
 // @[MODEL LAUNCH]: Add the new model if it supports auto mode (specifically PI probes) — ask in #proj-claude-code-safety-research.
 export function modelSupportsAutoMode(model: string): boolean {
   if (feature('TRANSCRIPT_CLASSIFIER')) {
@@ -332,7 +348,7 @@ export const getAllModelBetas = memoize((model: string): string[] => {
     getFeatureValue_CACHED_MAY_BE_STALE('tengu_amber_json_tools', false)
   if (
     includeFirstPartyOnlyBetas &&
-    modelSupportsStructuredOutputs(model) &&
+    modelSendsStructuredOutputsBetaHeader(model) &&
     strictToolsEnabled
   ) {
     betaHeaders.push(STRUCTURED_OUTPUTS_BETA_HEADER)

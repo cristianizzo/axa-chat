@@ -15,7 +15,7 @@ import { logEvent } from '../services/analytics/index.js'
 import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from '../services/analytics/metadata.js'
 import { getAPIMetadata } from '../services/api/claude.js'
 import { getAnthropicClient } from '../services/api/client.js'
-import { getModelBetas, modelSupportsStructuredOutputs } from './betas.js'
+import { getModelBetas, modelSendsStructuredOutputsBetaHeader } from './betas.js'
 import { computeFingerprint } from './fingerprint.js'
 import { normalizeModelStringForAPI } from './model/model.js'
 import {
@@ -132,10 +132,11 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     source: 'side_query',
   })
   const betas = [...getModelBetas(model)]
-  // Add structured-outputs beta if using output_format and provider supports it
+  // Add the structured-outputs beta for output_format on the models that send
+  // it (registry structuredOutputsBetaHeader); the feature itself needs none.
   if (
     output_format &&
-    modelSupportsStructuredOutputs(model) &&
+    modelSendsStructuredOutputsBetaHeader(model) &&
     !betas.includes(STRUCTURED_OUTPUTS_BETA_HEADER)
   ) {
     betas.push(STRUCTURED_OUTPUTS_BETA_HEADER)

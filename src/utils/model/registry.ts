@@ -58,6 +58,12 @@ export type ModelDescriptor = {
   pricingTier: PricingTier
   supports1M: boolean
   effort: boolean
+  /**
+   * Whether the model accepts `max` effort. Effort docs: "Claude 4.7 and later
+   * models support both levels" (max and xhigh), and "the only other models
+   * that support max are Claude Mythos Preview, Claude Opus 4.6, and Claude
+   * Sonnet 4.6". Set from that list, not from a predecessor's entry.
+   */
   maxEffort: boolean
   adaptiveThinking: boolean
   /**
@@ -94,7 +100,25 @@ export type ModelDescriptor = {
    * applied to outgoing requests by `utils/model/requestCompat.ts`.
    */
   supportsForcedToolUse: boolean
+  /**
+   * Whether the model supports structured outputs: JSON outputs
+   * (`output_config.format`) and strict tool use (`strict: true` on a tool).
+   * The structured-outputs docs list support on every model in this registry.
+   * Read via `modelSupportsStructuredOutputs()`, which also gates the
+   * `strict: true` that `utils/api.ts` adds to opted-in tools, so a false here
+   * silently drops schema enforcement rather than merely skipping a header.
+   */
   structuredOutputs: boolean
+  /**
+   * Whether to send the structured-outputs beta header alongside the feature.
+   * Kept separate from {@link structuredOutputs} because the two are
+   * different questions: the feature is GA and neither `output_config.format`
+   * nor strict tool use needs a header (structured-outputs and strict-tool-use
+   * docs). True exactly on the models that already sent it before the split
+   * (the 4.5/4.6 generation and Haiku 5.5); the others never have, so they
+   * stay off rather than gaining a header with no documented effect on them.
+   */
+  structuredOutputsBetaHeader: boolean
   maxOutput: { readonly default: number; readonly upperLimit: number }
   /** Knowledge cutoff string for the system prompt, or null if none. */
   knowledgeCutoff: string | null
@@ -132,6 +156,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
+    structuredOutputsBetaHeader: true,
     maxOutput: OUT_32_64,
     knowledgeCutoff: 'February 2025',
   },
@@ -149,6 +174,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
+    structuredOutputsBetaHeader: true,
     maxOutput: OUT_32_64,
     knowledgeCutoff: 'May 2025',
   },
@@ -166,6 +192,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
+    structuredOutputsBetaHeader: true,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'May 2025',
     fastMode: true,
@@ -183,7 +210,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2025',
   },
@@ -200,7 +228,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2025',
   },
@@ -218,7 +247,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     apiDefaultEffort: 'high',
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'May 2026',
   },
@@ -237,7 +267,9 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     supportsForcedToolUse: false,
     // Model docs: "Adaptive thinking is always on and can't be turned off."
     alwaysOnThinking: true,
-    structuredOutputs: false,
+    apiDefaultEffort: 'medium',
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
   },
@@ -259,7 +291,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     alwaysOnThinking: true,
     apiDefaultEffort: 'medium',
     // Not stated on the model page; mirrors Opus 5.5.
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'October 2026',
   },
@@ -277,6 +310,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
+    structuredOutputsBetaHeader: true,
     maxOutput: OUT_32_64,
     knowledgeCutoff: 'January 2025',
   },
@@ -289,11 +323,12 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     pricingTier: 'tier_3_15',
     supports1M: true,
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: true,
     supportsForcedToolUse: true,
     structuredOutputs: true,
+    structuredOutputsBetaHeader: true,
     maxOutput: OUT_32_128,
     knowledgeCutoff: 'August 2025',
   },
@@ -306,11 +341,12 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     pricingTier: 'tier_2_10',
     supports1M: true,
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2026',
   },
@@ -323,14 +359,15 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     pricingTier: 'sonnet_55',
     supports1M: true,
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     // Model docs: `thinking: {type: "disabled"}` returns a 400 on Sonnet 5.5.
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
   },
@@ -345,14 +382,15 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     supports1M: true,
     effort: true,
     // Not stated on the model page; mirrors Sonnet 5.5.
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'medium',
     // Not stated on the model page; mirrors Sonnet 5.5.
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'October 2026',
   },
@@ -366,12 +404,13 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     supports1M: true,
     // Model docs: adaptive thinking with the effort parameter (default medium).
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     apiDefaultEffort: 'medium',
     structuredOutputs: true,
+    structuredOutputsBetaHeader: true,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
   },
@@ -384,12 +423,13 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     pricingTier: 'tier_10_50',
     supports1M: true,
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     alwaysOnThinking: true,
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2026',
   },
@@ -402,12 +442,13 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     pricingTier: 'fable_51',
     supports1M: true,
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
   },
@@ -420,13 +461,14 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     pricingTier: 'fable_52',
     supports1M: true,
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
   },
@@ -439,13 +481,14 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     pricingTier: 'tier_10_50',
     supports1M: true,
     effort: true,
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: true,
     // Shares Fable 5's specifications (see below), including always-on thinking.
     alwaysOnThinking: true,
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     // Mythos 5 has no page of its own in the public model list; the Fable 5 page
     // states it shares Fable 5's specifications and pricing, which is where this
@@ -463,14 +506,15 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     supports1M: true,
     effort: true,
     // Not stated on the model page; mirrors Fable.
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
     // Not stated on the model page; mirrors Fable.
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
   },
@@ -485,14 +529,15 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     supports1M: true,
     effort: true,
     // Not stated on the model page; mirrors Fable.
-    maxEffort: false,
+    maxEffort: true,
     adaptiveThinking: true,
     acceptsCustomTemperature: false,
     supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
     // Not stated on the model page; mirrors Fable.
-    structuredOutputs: false,
+    structuredOutputs: true,
+    structuredOutputsBetaHeader: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
   },

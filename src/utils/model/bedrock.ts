@@ -40,11 +40,35 @@ export const getBedrockInferenceProfiles = memoize(async function (): Promise<
   }
 })
 
+/**
+ * Find the first inference profile that names `modelId` as a whole model ID.
+ *
+ * A plain substring test is wrong because a model ID is a prefix of its later
+ * versions: `claude-opus-5` is inside `global.anthropic.claude-opus-5-6`, and
+ * with that profile listed first, Opus 5 would resolve to Opus 5.6. So the ID
+ * must not be followed by a version continuation, i.e. a digit or `-<digit>`.
+ * What may follow is the end of the string or a profile suffix such as `-v1`,
+ * `:0` or `@20250101`. Dated IDs already carry their date, so for them the
+ * next character is the `-v` suffix and the same rule holds.
+ */
 export function findFirstMatch(
   profiles: string[],
-  substring: string,
+  modelId: string,
 ): string | null {
-  return profiles.find(p => p.includes(substring)) ?? null
+  return profiles.find(p => containsModelId(p, modelId)) ?? null
+}
+
+function containsModelId(profile: string, modelId: string): boolean {
+  for (
+    let at = profile.indexOf(modelId);
+    at !== -1;
+    at = profile.indexOf(modelId, at + 1)
+  ) {
+    if (!/^-?\d/.test(profile.slice(at + modelId.length))) {
+      return true
+    }
+  }
+  return false
 }
 
 async function createBedrockClient() {

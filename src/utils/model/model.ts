@@ -349,7 +349,7 @@ export function getRefusalFallbackModel(model: ModelName): ModelName | undefined
   // an Opus model to an arbitrary provider string (a Bedrock ARN, say) with no
   // "opus" in it, and a substring check on the raw ID would skip the fallback
   // for precisely the users who configured an override.
-  const canonical = canonicalNameTolerating1mTag(model)
+  const canonical = getCanonicalName(model)
   if (!canonical.includes('opus')) {
     return undefined
   }
@@ -367,13 +367,13 @@ export function getRefusalFallbackModel(model: ModelName): ModelName | undefined
   // CLAUDE_OPUS_5_5_CONFIG / CLAUDE_OPUS_5_CONFIG / CLAUDE_OPUS_4_8_CONFIG), so
   // unlike getDefaultOpusModel there's no 3P-lag branch to take at any step.
   const strings = getModelStrings()
-  if (canonicalNameTolerating1mTag(strings.opus56) === canonical) {
+  if (getCanonicalName(strings.opus56) === canonical) {
     return carry1mTag(strings.opus55, model)
   }
-  if (canonicalNameTolerating1mTag(strings.opus55) === canonical) {
+  if (getCanonicalName(strings.opus55) === canonical) {
     return carry1mTag(strings.opus5, model)
   }
-  if (canonicalNameTolerating1mTag(strings.opus5) === canonical) {
+  if (getCanonicalName(strings.opus5) === canonical) {
     return carry1mTag(strings.opus48, model)
   }
 
@@ -394,35 +394,12 @@ export function getRefusalFallbackModel(model: ModelName): ModelName | undefined
   // otherwise a Bedrock/Vertex/Foundry session gets handed a Sonnet 5.6 those
   // providers may not serve yet, swapping a refusal for a 404.
   const sonnetOverride = getDefaultSonnetModel()
-  const sonnet = canonicalNameTolerating1mTag(sonnetOverride).includes('opus')
+  const sonnet = getCanonicalName(sonnetOverride).includes('opus')
     ? getBuiltInSonnetModel()
     : sonnetOverride
-  return canonicalNameTolerating1mTag(sonnet) === canonical
+  return getCanonicalName(sonnet) === canonical
     ? undefined
     : carry1mTag(sonnet, model)
-}
-
-// Canonical name for an ID that may carry a [1m] tag, resolving it whichever
-// side of a modelOverrides value the tag sits on.
-//
-// resolveOverriddenModel matches an override *value* exactly, so the tag can
-// defeat that match from either direction, and stripping unconditionally only
-// trades one failure for the other:
-//   - tag appended by the user to a bare override value ({"claude-opus-5":
-//     "arn:..."} used as 'arn:...[1m]') — resolves only once stripped.
-//   - tag baked into the override value ({"claude-opus-5": "arn:...[1m]"}) —
-//     resolves only while intact. Stripping here is what regressed this case
-//     against main, silently skipping the whole fallback for those users.
-// So try the ID as written, and fall back to the stripped form only when that
-// resolved nothing. getCanonicalName returns its input lowercased when no
-// pattern or override matched, which is what "resolved nothing" tests for.
-function canonicalNameTolerating1mTag(model: ModelName): ModelShortName {
-  const asWritten = getCanonicalName(model)
-  if (asWritten !== model.toLowerCase()) {
-    return asWritten
-  }
-  const untagged = strip1mTag(model)
-  return untagged === model ? asWritten : getCanonicalName(untagged)
 }
 
 function strip1mTag(model: ModelName): ModelName {
@@ -668,10 +645,41 @@ export function firstPartyNameToCanonical(name: ModelName): ModelShortName {
  * would both be mapped to 'claude-3-5-haiku'.
  * @param fullModelName The full model name (e.g., 'claude-3-5-haiku-20241022')
  * @returns The short name (e.g., 'claude-3-5-haiku') if found, or the original name if no mapping exists
+ *
+ * Tolerates a `[1m]` tag on either side of a modelOverrides value.
+ * resolveOverriddenModel matches an override *value* exactly, so the tag can
+ * defeat that match from either direction, and stripping unconditionally only
+ * trades one failure for the other:
+ *   - tag appended by the user to a bare override value ({"claude-opus-5-6":
+ *     "Prod"} used as 'Prod[1m]') — resolves only once stripped.
+ *   - tag baked into the override value ({"claude-opus-5": "arn:...[1m]"}) —
+ *     resolves only while intact.
+ * So the ID is tried as written, and the stripped form only when that resolved
+ * nothing. This lives here rather than at the callers because every
+ * registry-keyed check (temperature, forced tool use, effort, thinking,
+ * structured outputs, context window) needs it: an opaque override that misses
+ * here gets every capability default, and on Opus 5.6 that means sending the
+ * temperature and forced tool_choice the API rejects. An ID that resolves
+ * neither way is returned as before, lowercased with its tag.
  */
 export function getCanonicalName(fullModelName: ModelName): ModelShortName {
-  // Resolve overridden model IDs (e.g. Bedrock ARNs) back to canonical names.
-  // resolved is always a 1P-format ID, so firstPartyNameToCanonical can handle it.
+  const asWritten = canonicalNameAsWritten(fullModelName)
+  if (asWritten !== fullModelName.toLowerCase()) {
+    return asWritten
+  }
+  const untagged = strip1mTag(fullModelName)
+  if (untagged === fullModelName) {
+    return asWritten
+  }
+  const stripped = canonicalNameAsWritten(untagged)
+  return stripped !== untagged.toLowerCase() ? stripped : asWritten
+}
+
+// Resolve overridden model IDs (e.g. Bedrock ARNs) back to canonical names.
+// The resolved ID is always 1P-format, so firstPartyNameToCanonical handles it.
+// firstPartyNameToCanonical returns its input lowercased when no pattern
+// matched, which is what getCanonicalName's "resolved nothing" tests for.
+function canonicalNameAsWritten(fullModelName: ModelName): ModelShortName {
   return firstPartyNameToCanonical(resolveOverriddenModel(fullModelName))
 }
 
