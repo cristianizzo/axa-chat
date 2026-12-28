@@ -16,11 +16,13 @@ import {
   isFoundationModel,
 } from '../utils/model/bedrock.js'
 import {
+  getCanonicalName,
   getDefaultSonnetModel,
   getMainLoopModel,
   getSmallFastModel,
   normalizeModelStringForAPI,
 } from '../utils/model/model.js'
+import { acceptsBudgetThinking } from '../utils/model/registry.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { isToolReferenceBlock } from '../utils/toolSearch.js'
 import { getAPIMetadata, getExtraBodyParams } from './api/claude.js'
@@ -31,6 +33,23 @@ import { withTokenCountVCR } from './vcr.js'
 // API constraint: max_tokens must be greater than thinking.budget_tokens
 const TOKEN_COUNT_THINKING_BUDGET = 1024
 const TOKEN_COUNT_MAX_TOKENS = 2048
+
+/**
+ * The `thinking` parameter for a token-count request whose messages carry
+ * thinking blocks. A budget where the model accepts one; adaptive where it
+ * does not, because Opus 4.7+, Sonnet 5+, Haiku 5.5, Fable 5.x and Mythos 5.x
+ * answer `{type: 'enabled'}` with a 400 (registry `budgetThinking`), which here
+ * surfaces as a null count and a silent fall back to the rough estimate.
+ */
+export function tokenCountThinkingParam(
+  model: string,
+):
+  | { type: 'enabled'; budget_tokens: number }
+  | { type: 'adaptive' } {
+  return acceptsBudgetThinking(getCanonicalName(model))
+    ? { type: 'enabled', budget_tokens: TOKEN_COUNT_THINKING_BUDGET }
+    : { type: 'adaptive' }
+}
 
 /**
  * Check if messages contain thinking blocks
@@ -179,10 +198,7 @@ export async function countMessagesTokensWithAPI(
         ...(filteredBetas.length > 0 && { betas: filteredBetas }),
         // Enable thinking if messages contain thinking blocks
         ...(containsThinking && {
-          thinking: {
-            type: 'enabled',
-            budget_tokens: TOKEN_COUNT_THINKING_BUDGET,
-          },
+          thinking: tokenCountThinkingParam(model),
         }),
       })
 
@@ -309,10 +325,7 @@ export async function countTokensViaHaikuFallback(
     ...getExtraBodyParams(),
     // Enable thinking if messages contain thinking blocks
     ...(containsThinking && {
-      thinking: {
-        type: 'enabled',
-        budget_tokens: TOKEN_COUNT_THINKING_BUDGET,
-      },
+      thinking: tokenCountThinkingParam(model),
     }),
   })
 
@@ -467,10 +480,7 @@ async function countTokensWithBedrock({
       ...(tools.length > 0 && { tools }),
       ...(betas.length > 0 && { anthropic_beta: betas }),
       ...(containsThinking && {
-        thinking: {
-          type: 'enabled',
-          budget_tokens: TOKEN_COUNT_THINKING_BUDGET,
-        },
+        thinking: tokenCountThinkingParam(model),
       }),
     }
 

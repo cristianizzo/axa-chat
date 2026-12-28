@@ -46,6 +46,9 @@ const { queryModelWithoutStreaming } = await import(
   '../../services/api/claude.js'
 )
 const { asSystemPrompt } = await import('../systemPromptType.js')
+const { countMessagesTokensWithAPI } = await import(
+  '../../services/tokenEstimation.js'
+)
 
 const ENV_KEYS = [
   'CLAUDE_CODE_USE_BEDROCK',
@@ -54,6 +57,9 @@ const ENV_KEYS = [
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'ANTHROPIC_MODEL',
   'CLAUDE_CODE_TEST_FIXTURES_ROOT',
+  'CLAUDE_CODE_DISABLE_THINKING',
+  'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
+  'CLAUDE_CODE_EFFORT_LEVEL',
   'USER_TYPE',
 ]
 
@@ -161,6 +167,8 @@ const FIXED_TEMPERATURE = [
   'claude-mythos-5',
   'claude-mythos-5-1',
   'claude-mythos-5-2',
+  // Mythos Preview's own page: temperature only 1, top_p only 0.99.
+  'claude-mythos-preview',
 ]
 // Accept 0–1 with thinking off. Sonnet 4.5 is pre-4.7 too.
 const CUSTOM_TEMPERATURE = [
@@ -368,6 +376,13 @@ describe('main request builder (claude.ts) request shape', () => {
   async function send(
     model: string,
     toolChoice?: { type: 'tool'; name: string },
+    {
+      thinkingConfig = { type: 'disabled' },
+      effortValue,
+    }: {
+      thinkingConfig?: { type: 'disabled' } | { type: 'adaptive' }
+      effortValue?: 'low' | 'high' | 'max'
+    } = {},
   ) {
     installCapturingFetch('done')
     // Under NODE_ENV=test this path goes through the VCR, which replays a
@@ -380,7 +395,7 @@ describe('main request builder (claude.ts) request shape', () => {
     await queryModelWithoutStreaming({
       messages: [],
       systemPrompt: asSystemPrompt(['test']),
-      thinkingConfig: { type: 'disabled' as const },
+      thinkingConfig,
       tools: [],
       signal: new AbortController().signal,
       options: {
@@ -390,6 +405,7 @@ describe('main request builder (claude.ts) request shape', () => {
         isNonInteractiveSession: true,
         hasAppendSystemPrompt: false,
         temperatureOverride: 0,
+        effortValue,
         agents: [],
         querySource: 'skill_improvement_apply',
         mcpTools: [],
@@ -425,5 +441,100 @@ describe('main request builder (claude.ts) request shape', () => {
       name: 'web_search',
     })
     expect(body.tool_choice).toEqual({ type: 'tool', name: 'web_search' })
+  })
+
+  // Opus 4.5 has effort but no adaptive thinking: effort rides alongside a
+  // budget, and `max`, which it lacks, goes out as `high`.
+  test('Opus 4.5: output_config.effort alongside budget thinking', async () => {
+    const body = await send('claude-opus-4-5', undefined, {
+      thinkingConfig: { type: 'adaptive' },
+      effortValue: 'max',
+    })
+    expect(body.output_config).toMatchObject({ effort: 'high' })
+    expect(body.thinking).toMatchObject({ type: 'enabled' })
+  })
+
+  test('control: Haiku 4.5 sends no effort', async () => {
+    const body = await send('claude-haiku-4-5', undefined, {
+      thinkingConfig: { type: 'adaptive' },
+      effortValue: 'low',
+    })
+    expect(
+      (body.output_config as Record<string, unknown> | undefined)?.effort,
+    ).toBeUndefined()
+  })
+
+  // CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING asks for a budget. That is only
+  // honoured where the API accepts `enabled`; elsewhere it is a 400, so the
+  // request keeps adaptive thinking.
+  describe('with CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING', () => {
+    beforeEach(() => {
+      process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = '1'
+    })
+
+    test.each([
+      // Reject `enabled`, and are not always-on: these used to get a budget.
+      ['claude-opus-4-7', 'adaptive'],
+      ['claude-opus-4-8', 'adaptive'],
+      ['claude-opus-5', 'adaptive'],
+      ['claude-sonnet-5', 'adaptive'],
+      ['claude-haiku-5-5', 'adaptive'],
+      // Always-on and reject `enabled`: unchanged.
+      ['claude-fable-5', 'adaptive'],
+      // Always-on but accept `enabled`: the opt-out is honoured.
+      ['claude-mythos-preview', 'enabled'],
+      // Accept both: the opt-out is honoured, as before.
+      ['claude-opus-4-6', 'enabled'],
+    ] as const)('%s sends %s thinking', async (model, type) => {
+      const body = await send(model, undefined, {
+        thinkingConfig: { type: 'adaptive' },
+      })
+      expect((body.thinking as { type: string }).type).toBe(type)
+    })
+  })
+
+  test('Mythos Preview: thinking off still sends adaptive, and no temperature', async () => {
+    const body = await send('claude-mythos-preview')
+    expect(body.thinking).toEqual({ type: 'adaptive' })
+    expect('temperature' in body).toBe(false)
+  })
+})
+
+// Token counting replays the conversation, thinking blocks included, so it has
+// to send a `thinking` parameter, and the same thinking-types table applies.
+describe('token count request shape', () => {
+  async function count(model: string) {
+    installCapturingFetch('unused')
+    process.env.ANTHROPIC_MODEL = model
+    process.env.CLAUDE_CODE_TEST_FIXTURES_ROOT = mkdtempSync(
+      join(tmpdir(), 'axa-reqcompat-vcr-'),
+    )
+    await countMessagesTokensWithAPI(
+      [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'hm', signature: 'sig' },
+            { type: 'text', text: 'hello' },
+          ],
+        },
+        { role: 'user', content: 'again' },
+      ],
+      [],
+    )
+    expect(sentBodies).toHaveLength(1)
+    return sentBodies[0]!
+  }
+
+  test.each([
+    ['claude-opus-5', 'adaptive'],
+    ['claude-haiku-5-5', 'adaptive'],
+    ['claude-mythos-preview', 'enabled'],
+    // Control: accepts a budget, so the shape is unchanged.
+    ['claude-opus-4-6', 'enabled'],
+  ] as const)('%s counts with %s thinking', async (model, type) => {
+    const body = await count(model)
+    expect((body.thinking as { type: string }).type).toBe(type)
   })
 })
