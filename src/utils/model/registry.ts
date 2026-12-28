@@ -33,6 +33,8 @@ export type PricingTier =
   | 'tier_5_25'
   | 'tier_15_75'
   | 'tier_10_50'
+  | 'fable_51'
+  | 'fable_52'
   | 'haiku_35'
   | 'haiku_45'
   | 'opus_55'
@@ -58,6 +60,20 @@ export type ModelDescriptor = {
   effort: boolean
   maxEffort: boolean
   adaptiveThinking: boolean
+  /**
+   * True when the model's thinking cannot be turned off: the API rejects
+   * `thinking: {type: 'disabled'}` with a 400. Callers that would otherwise
+   * disable thinking (CLAUDE_CODE_DISABLE_THINKING, side queries) must send
+   * adaptive thinking instead. Read via {@link isAlwaysOnThinkingModel}.
+   */
+  alwaysOnThinking?: boolean
+  /**
+   * The effort level the API applies when no effort parameter is sent, where
+   * Anthropic's model docs state it. Unset means not published, and display
+   * falls back to 'high'. This is what the user sees, not what we send: we
+   * still omit the parameter so the server default applies.
+   */
+  apiDefaultEffort?: 'medium' | 'high'
   structuredOutputs: boolean
   maxOutput: { readonly default: number; readonly upperLimit: number }
   /** Knowledge cutoff string for the system prompt, or null if none. */
@@ -169,6 +185,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    apiDefaultEffort: 'high',
     structuredOutputs: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'May 2026',
@@ -184,12 +201,31 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    // Model docs: "Adaptive thinking is always on and can't be turned off."
+    alwaysOnThinking: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
-    // ASSUMPTION: no knowledge-cutoff date was supplied for this launch; kept
-    // consistent with the opus5 pattern (most recent shipped cutoff) until a
-    // real date is confirmed.
-    knowledgeCutoff: 'May 2026',
+    knowledgeCutoff: 'June 2026',
+  },
+  {
+    key: 'opus56',
+    config: ALL_MODEL_CONFIGS.opus56,
+    canonical: 'claude-opus-5-6',
+    family: 'opus',
+    displayName: 'Opus 5.6',
+    // $4/$20, cache write $5, cache read $0.20 — same numbers as Opus 5.5.
+    pricingTier: 'opus_55',
+    supports1M: true,
+    effort: true,
+    // Not stated on the model page; mirrors Opus 5.5.
+    maxEffort: true,
+    adaptiveThinking: true,
+    alwaysOnThinking: true,
+    apiDefaultEffort: 'medium',
+    // Not stated on the model page; mirrors Opus 5.5.
+    structuredOutputs: false,
+    maxOutput: OUT_64_128,
+    knowledgeCutoff: 'October 2026',
   },
   {
     key: 'sonnet45',
@@ -247,11 +283,32 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    // Model docs: `thinking: {type: "disabled"}` returns a 400 on Sonnet 5.5.
+    alwaysOnThinking: true,
+    apiDefaultEffort: 'high',
     structuredOutputs: false,
     maxOutput: OUT_64_128,
-    // ASSUMPTION: no knowledge-cutoff date was supplied for this launch; kept
-    // consistent with the sonnet5 pattern until a real date is confirmed.
-    knowledgeCutoff: 'January 2026',
+    knowledgeCutoff: 'June 2026',
+  },
+  {
+    key: 'sonnet56',
+    config: ALL_MODEL_CONFIGS.sonnet56,
+    canonical: 'claude-sonnet-5-6',
+    family: 'sonnet',
+    displayName: 'Sonnet 5.6',
+    // $2/$10, cache write $2.50, cache read $0.10 — same numbers as Sonnet 5.5.
+    pricingTier: 'sonnet_55',
+    supports1M: true,
+    effort: true,
+    // Not stated on the model page; mirrors Sonnet 5.5.
+    maxEffort: false,
+    adaptiveThinking: true,
+    alwaysOnThinking: true,
+    apiDefaultEffort: 'medium',
+    // Not stated on the model page; mirrors Sonnet 5.5.
+    structuredOutputs: false,
+    maxOutput: OUT_64_128,
+    knowledgeCutoff: 'October 2026',
   },
   {
     key: 'haiku55',
@@ -261,14 +318,14 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     displayName: 'Haiku 5.5',
     pricingTier: 'haiku_55',
     supports1M: true,
-    effort: false,
+    // Model docs: adaptive thinking with the effort parameter (default medium).
+    effort: true,
     maxEffort: false,
-    adaptiveThinking: false,
+    adaptiveThinking: true,
+    apiDefaultEffort: 'medium',
     structuredOutputs: true,
     maxOutput: OUT_64_128,
-    // ASSUMPTION: no knowledge-cutoff date was supplied for this launch; kept
-    // consistent with the haiku45 pattern until a real date is confirmed.
-    knowledgeCutoff: 'January 2026',
+    knowledgeCutoff: 'June 2026',
   },
   {
     key: 'fable5',
@@ -281,6 +338,7 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    alwaysOnThinking: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2026',
@@ -291,11 +349,12 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     canonical: 'claude-fable-5-1',
     family: 'fable',
     displayName: 'Fable 5.1',
-    pricingTier: 'tier_10_50',
+    pricingTier: 'fable_51',
     supports1M: true,
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    alwaysOnThinking: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'June 2026',
@@ -306,15 +365,15 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     canonical: 'claude-fable-5-2',
     family: 'fable',
     displayName: 'Fable 5.2',
-    pricingTier: 'tier_10_50',
+    pricingTier: 'fable_52',
     supports1M: true,
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    alwaysOnThinking: true,
+    apiDefaultEffort: 'high',
     structuredOutputs: false,
     maxOutput: OUT_64_128,
-    // ASSUMPTION: no knowledge-cutoff date was supplied for this launch; kept
-    // consistent with the fable51 pattern until a real date is confirmed.
     knowledgeCutoff: 'June 2026',
   },
   {
@@ -328,12 +387,54 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    // Shares Fable 5's specifications (see below), including always-on thinking.
+    alwaysOnThinking: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
     // Mythos 5 has no page of its own in the public model list; the Fable 5 page
     // states it shares Fable 5's specifications and pricing, which is where this
     // and the tier above come from.
     knowledgeCutoff: 'January 2026',
+  },
+  {
+    key: 'mythos51',
+    config: ALL_MODEL_CONFIGS.mythos51,
+    canonical: 'claude-mythos-5-1',
+    family: 'mythos',
+    displayName: 'Mythos 5.1',
+    // Same pricing as Fable 5.1 ($10/$50, cache read $0.25).
+    pricingTier: 'fable_51',
+    supports1M: true,
+    effort: true,
+    // Not stated on the model page; mirrors Fable.
+    maxEffort: false,
+    adaptiveThinking: true,
+    alwaysOnThinking: true,
+    apiDefaultEffort: 'high',
+    // Not stated on the model page; mirrors Fable.
+    structuredOutputs: false,
+    maxOutput: OUT_64_128,
+    knowledgeCutoff: 'June 2026',
+  },
+  {
+    key: 'mythos52',
+    config: ALL_MODEL_CONFIGS.mythos52,
+    canonical: 'claude-mythos-5-2',
+    family: 'mythos',
+    displayName: 'Mythos 5.2',
+    // Same pricing as Fable 5.2 ($8/$40, cache read $0.20).
+    pricingTier: 'fable_52',
+    supports1M: true,
+    effort: true,
+    // Not stated on the model page; mirrors Fable.
+    maxEffort: false,
+    adaptiveThinking: true,
+    alwaysOnThinking: true,
+    apiDefaultEffort: 'high',
+    // Not stated on the model page; mirrors Fable.
+    structuredOutputs: false,
+    maxOutput: OUT_64_128,
+    knowledgeCutoff: 'June 2026',
   },
 ]
 
@@ -364,6 +465,13 @@ function assertRegistryInvariants(): void {
     if (d.maxOutput.default > d.maxOutput.upperLimit) {
       throw new Error(
         `[model registry] '${d.key}': maxOutput.default ${d.maxOutput.default} exceeds upperLimit ${d.maxOutput.upperLimit}`,
+      )
+    }
+    // An always-on model is sent adaptive thinking in place of `disabled`, so
+    // it must be one that accepts adaptive thinking at all.
+    if (d.alwaysOnThinking && !d.adaptiveThinking) {
+      throw new Error(
+        `[model registry] '${d.key}': alwaysOnThinking requires adaptiveThinking`,
       )
     }
     if (d.fastMode) {
@@ -464,6 +572,18 @@ export function getLatestModelForFamily(
     const [bMajor, bMinor] = versionParts(b.canonical)
     return bMajor - aMajor || bMinor - aMinor
   })[0]
+}
+
+/**
+ * True when the API rejects `thinking: {type: 'disabled'}` for this model.
+ * Unregistered and non-Claude models return false. Same caveat as
+ * {@link getModelDescriptor}: pass `getCanonicalName(model)` when the string may
+ * be a raw settings override.
+ */
+export function isAlwaysOnThinkingModel(
+  model: string | undefined | null,
+): boolean {
+  return getModelDescriptor(model)?.alwaysOnThinking === true
 }
 
 /** The single model that currently backs premium fast mode, if any. */

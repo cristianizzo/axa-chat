@@ -97,7 +97,8 @@ export function isNonCustomOpusModel(model: ModelName): boolean {
     model === getModelStrings().opus47 ||
     model === getModelStrings().opus48 ||
     model === getModelStrings().opus5 ||
-    model === getModelStrings().opus55
+    model === getModelStrings().opus55 ||
+    model === getModelStrings().opus56
   )
 }
 
@@ -295,7 +296,7 @@ export function getDefaultOpusModel(): ModelName {
   if (getAPIProvider() !== 'firstParty') {
     return getModelStrings().opus46
   }
-  return getModelStrings().opus55
+  return getModelStrings().opus56
 }
 
 // @[MODEL LAUNCH]: Update the default Sonnet model (3P providers may lag so keep defaults unchanged).
@@ -311,11 +312,11 @@ export function getDefaultSonnetModel(): ModelName {
 // reject a misconfigured override without re-deriving the 3P branch and
 // letting the two copies drift.
 function getBuiltInSonnetModel(): ModelName {
-  // Default to Sonnet 4.6 for 3P since they may not have Sonnet 5.5 yet
+  // Default to Sonnet 4.6 for 3P since they may not have Sonnet 5.6 yet
   if (getAPIProvider() !== 'firstParty') {
     return getModelStrings().sonnet46
   }
-  return getModelStrings().sonnet55
+  return getModelStrings().sonnet56
 }
 
 // Whether two model IDs name the same model. The same model can be spelled
@@ -334,9 +335,10 @@ export function isSameModel(a: ModelName, b: ModelName): boolean {
 // Sonnet complies (empirically ~100% of AUP refusals are Opus, 0 Sonnet).
 //
 // The step is one model at a time, and query.ts re-enters here after each
-// switch, so the returns below form a chain — but only for Opus 5.5 and Opus
-// 5, which go Opus 5.5 -> Opus 5 -> Opus 4.8 -> Sonnet. Trying the version
-// directly below the one that refused first keeps the capability drop as
+// switch, so the returns below form a chain — but only for Opus 5.6, Opus 5.5
+// and Opus 5, which go Opus 5.6 -> Opus 5.5 -> Opus 5 -> Opus 4.8 -> Sonnet.
+// Trying the version directly below the one that refused first keeps the
+// capability drop as
 // small as the refusal allows: each step declines a different (narrower) set
 // of prompts than the one above it, so most refusals never reach the Sonnet
 // step. Every other Opus is a single hop to Sonnet. Returns undefined when
@@ -352,18 +354,22 @@ export function getRefusalFallbackModel(model: ModelName): ModelName | undefined
     return undefined
   }
 
-  // The intermediate steps are gated on Opus 5.5 and Opus 5 specifically, not
-  // on the Opus family: "the version below the one that refused" only names
-  // Opus 5 for Opus 5.5, and Opus 4.8 for Opus 5. Testing `model !== opus48`
+  // The intermediate steps are gated on Opus 5.6, Opus 5.5 and Opus 5
+  // specifically, not on the Opus family: "the version below the one that
+  // refused" only names Opus 5.5 for Opus 5.6, Opus 5 for Opus 5.5, and Opus 4.8
+  // for Opus 5. Testing `model !== opus48`
   // instead would send an Opus 4.1 or 4.6 refusal *up* to 4.8 — a cross-version
   // switch to a model the user did not pick, and on 3P (where Opus 4.6 is the
   // default) the common case rather than an edge one. Every other Opus goes
   // straight to Sonnet, as before.
   //
-  // Opus 5 and Opus 4.8 are both servable on every provider (see
-  // CLAUDE_OPUS_5_CONFIG / CLAUDE_OPUS_4_8_CONFIG), so unlike
-  // getDefaultOpusModel there's no 3P-lag branch to take at either step.
+  // Opus 5.5, Opus 5 and Opus 4.8 are all servable on every provider (see
+  // CLAUDE_OPUS_5_5_CONFIG / CLAUDE_OPUS_5_CONFIG / CLAUDE_OPUS_4_8_CONFIG), so
+  // unlike getDefaultOpusModel there's no 3P-lag branch to take at any step.
   const strings = getModelStrings()
+  if (canonicalNameTolerating1mTag(strings.opus56) === canonical) {
+    return carry1mTag(strings.opus55, model)
+  }
   if (canonicalNameTolerating1mTag(strings.opus55) === canonical) {
     return carry1mTag(strings.opus5, model)
   }
@@ -383,9 +389,9 @@ export function getRefusalFallbackModel(model: ModelName): ModelName | undefined
   // that somehow resolves to the refusing model still surfaces terminally
   // rather than being handed back as its own replacement.
   //
-  // The replacement is getBuiltInSonnetModel(), not strings.sonnet55, so it
+  // The replacement is getBuiltInSonnetModel(), not strings.sonnet56, so it
   // respects the same 3P-lag branch getDefaultSonnetModel would have taken —
-  // otherwise a Bedrock/Vertex/Foundry session gets handed a Sonnet 5.5 those
+  // otherwise a Bedrock/Vertex/Foundry session gets handed a Sonnet 5.6 those
   // providers may not serve yet, swapping a refusal for a 404.
   const sonnetOverride = getDefaultSonnetModel()
   const sonnet = canonicalNameTolerating1mTag(sonnetOverride).includes('opus')
@@ -450,6 +456,16 @@ function carry1mTag(target: ModelName, refusingModel: ModelName): ModelName {
  */
 export function getDefaultFableModel(): ModelName {
   return getModelStrings().fable52
+}
+
+// @[MODEL LAUNCH]: Update the default Mythos model.
+/**
+ * The version the `mythos` alias resolves to. Same reasoning as
+ * {@link getDefaultFableModel}: every Mythos config carries a Bedrock, Vertex
+ * and Foundry ID, so there is no 3P-lag branch.
+ */
+export function getDefaultMythosModel(): ModelName {
+  return getModelStrings().mythos52
 }
 
 // @[MODEL LAUNCH]: Update the default Haiku model (3P providers may lag so keep defaults unchanged).
@@ -571,6 +587,12 @@ export function firstPartyNameToCanonical(name: ModelName): ModelShortName {
   if (name.includes('claude-fable-5')) {
     return 'claude-fable-5'
   }
+  if (name.includes('claude-mythos-5-2')) {
+    return 'claude-mythos-5-2'
+  }
+  if (name.includes('claude-mythos-5-1')) {
+    return 'claude-mythos-5-1'
+  }
   if (name.includes('claude-mythos-5')) {
     return 'claude-mythos-5'
   }
@@ -691,9 +713,9 @@ export function getClaudeAiUserDefaultModelDescription(
 
   if (isMaxSubscriber() || isTeamPremiumSubscriber()) {
     const contextNote = isOpus1mMergeEnabled() ? ' (1M context)' : ''
-    return `Opus 5.5${contextNote} · Most capable for complex work${fastMode ? getOpus46PricingSuffix(true) : ''}`
+    return `Opus 5.6${contextNote} · Most capable for complex work${fastMode ? getOpus46PricingSuffix(true) : ''}`
   }
-  return 'Sonnet 5.5 · Best for everyday tasks'
+  return 'Sonnet 5.6 · Best for everyday tasks'
 }
 
 export function renderDefaultModelSetting(
@@ -912,7 +934,7 @@ export function parseUserSpecifiedModel(
       case 'fable':
         return getDefaultFableModel() + (has1mTag ? '[1m]' : '')
       case 'mythos':
-        return getModelStrings().mythos5 + (has1mTag ? '[1m]' : '')
+        return getDefaultMythosModel() + (has1mTag ? '[1m]' : '')
       case 'best':
         return getBestModel()
       default:

@@ -198,15 +198,19 @@ export function resolveAppliedEffort(
 }
 
 /**
- * Resolve the effort level to show the user. Wraps resolveAppliedEffort
- * with the 'high' fallback (what the API uses when no effort param is sent).
+ * Resolve the effort level to show the user. Wraps resolveAppliedEffort with
+ * the level the API uses when no effort param is sent: the model's published
+ * default from the registry (e.g. 'medium' on Opus/Sonnet 5.6), else 'high'.
  * Single source of truth for the status bar and /effort output (CC-1088).
  */
 export function getDisplayedEffortLevel(
   model: string,
   appStateEffort: EffortValue | undefined,
 ): EffortLevel {
-  const resolved = resolveAppliedEffort(model, appStateEffort) ?? 'high'
+  const resolved =
+    resolveAppliedEffort(model, appStateEffort) ??
+    getModelDescriptor(getCanonicalName(model))?.apiDefaultEffort ??
+    'high'
   return convertEffortValueToLevel(resolved)
 }
 
@@ -354,7 +358,8 @@ export function getDefaultEffortForModel(
     return 'medium'
   }
 
-  // Fallback to undefined, which means we don't set an effort level. This
-  // should resolve to high effort level in the API.
+  // Fallback to undefined, which means we don't set an effort level and the
+  // API applies the model's own default ('high' on most models; 'medium' on
+  // e.g. Opus/Sonnet 5.6 — see the registry's apiDefaultEffort).
   return undefined
 }

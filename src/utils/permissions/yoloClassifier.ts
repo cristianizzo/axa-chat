@@ -28,7 +28,8 @@ import { errorMessage } from '../errors.js'
 import { lazySchema } from '../lazySchema.js'
 import { extractTextContent } from '../messages.js'
 import { resolveAntModel } from '../model/antModels.js'
-import { getMainLoopModel } from '../model/model.js'
+import { getCanonicalName, getMainLoopModel } from '../model/model.js'
+import { isAlwaysOnThinkingModel } from '../model/registry.js'
 import { getAutoModeConfig } from '../settings/settings.js'
 import { sideQuery } from '../sideQuery.js'
 import { jsonStringify } from '../slowOperations.js'
@@ -669,8 +670,10 @@ function replaceOutputFormatWithXml(systemPrompt: string): string {
  *
  * For most models: send { type: 'disabled' } via sideQuery's `thinking: false`.
  *
- * Models with alwaysOnThinking (declared in tengu_ant_model_override) default
- * to adaptive thinking server-side and reject `disabled` with a 400. For those:
+ * Models with alwaysOnThinking (declared in the public model registry, or in
+ * tengu_ant_model_override for ants) default to adaptive thinking server-side
+ * and reject `disabled` with a 400. The classifier model falls back to the
+ * main-loop model, so this covers the default Opus/Sonnet too. For those:
  * don't pass `thinking: false`, instead pad max_tokens so adaptive thinking
  * (observed 0–1114 tokens replaying go/ccshare/shawnm-20260310-202833) doesn't
  * exhaust the budget before <block> is emitted. Without headroom,
@@ -680,12 +683,13 @@ function replaceOutputFormatWithXml(systemPrompt: string): string {
  * Returns [disableThinking, headroom] — tuple instead of named object so
  * property-name strings don't survive minification into external builds.
  */
-function getClassifierThinkingConfig(
+export function getClassifierThinkingConfig(
   model: string,
 ): [false | undefined, number] {
   if (
-    process.env.USER_TYPE === 'ant' &&
-    resolveAntModel(model)?.alwaysOnThinking
+    isAlwaysOnThinkingModel(getCanonicalName(model)) ||
+    (process.env.USER_TYPE === 'ant' &&
+      resolveAntModel(model)?.alwaysOnThinking)
   ) {
     return [undefined, 2048]
   }

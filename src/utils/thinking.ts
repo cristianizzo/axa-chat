@@ -106,11 +106,15 @@ export function modelSupportsThinking(model: string): boolean {
   if (provider === 'foundry' || provider === 'firstParty') {
     return !canonical.includes('claude-3-')
   }
-  // 3P (Bedrock/Vertex): Opus 4+, Sonnet 4+, Sonnet 5, Fable 5, Mythos 5
+  // 3P (Bedrock/Vertex): Opus 4+, Sonnet 4+, the Claude 5 family (Opus 5.x,
+  // Sonnet 5.x, Haiku 5.5, Fable 5.x, Mythos 5.x). Every 5-series model ships
+  // with adaptive thinking on every platform it is published for.
   return (
     canonical.includes('sonnet-4') ||
     canonical.includes('sonnet-5') ||
     canonical.includes('opus-4') ||
+    canonical.includes('opus-5') ||
+    canonical.includes('haiku-5') ||
     canonical.includes('fable-5') ||
     canonical.includes('mythos-5')
   )

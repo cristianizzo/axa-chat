@@ -205,6 +205,7 @@ import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
 import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
+import { isAlwaysOnThinkingModel } from '../../utils/model/registry.js'
 import {
   normalizeModelStringForAPI,
   parseUserSpecifiedModel,
@@ -1656,18 +1657,19 @@ async function* queryModel(
       options.maxOutputTokensOverride ||
       getMaxOutputTokensForModel(options.model)
 
-    // Models with always-on thinking (e.g., Fable 5) reject { type: 'disabled' }
-    // and require adaptive thinking. Log warnings when user env vars are overridden.
-    const fableCanonical = getCanonicalName(options.model)
-    const isAlwaysOnThinking = fableCanonical === 'claude-fable-5' || fableCanonical === 'claude-fable-5-1' || fableCanonical === 'claude-fable-5-2'
+    // Models with always-on thinking (registry `alwaysOnThinking`: Fable 5.x,
+    // Mythos 5.x, Opus 5.5+, Sonnet 5.5+) reject { type: 'disabled' } and
+    // require adaptive thinking. Log warnings when user env vars are overridden.
+    const alwaysOnCanonical = getCanonicalName(options.model)
+    const isAlwaysOnThinking = isAlwaysOnThinkingModel(alwaysOnCanonical)
     if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING)) {
       logForDebugging(
-        'Fable 5 requires thinking to be enabled (API rejects disabled). Ignoring CLAUDE_CODE_DISABLE_THINKING. Use a different model to disable thinking.',
+        `${alwaysOnCanonical} requires thinking to be enabled (API rejects disabled). Ignoring CLAUDE_CODE_DISABLE_THINKING. Use a different model to disable thinking.`,
       )
     }
     if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)) {
       logForDebugging(
-        'Fable 5 requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.',
+        `${alwaysOnCanonical} requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.`,
       )
     }
     const hasThinking = isAlwaysOnThinking || (
