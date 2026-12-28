@@ -198,20 +198,41 @@ export function resolveAppliedEffort(
 }
 
 /**
+ * The effort level the API applies when no effort parameter is sent: the
+ * model's published default from the registry (e.g. 'medium' on Opus/Sonnet
+ * 5.6), else 'high'. Every "what is the default" display goes through this so
+ * the status bar, /effort and the /model picker cannot disagree.
+ */
+export function getApiDefaultEffortLevel(model: string): EffortLevel {
+  return getModelDescriptor(getCanonicalName(model))?.apiDefaultEffort ?? 'high'
+}
+
+/**
+ * The effort a model runs at with nothing chosen by the user: our own default
+ * for it if we send one, otherwise the API's default. Ignores appState and the
+ * env override — it answers "what is this model's default", which is what the
+ * /model picker shows before the user toggles anything.
+ */
+export function getModelDefaultEffortLevel(model: string): EffortLevel {
+  const ours = getDefaultEffortForModel(model)
+  return ours !== undefined
+    ? convertEffortValueToLevel(ours)
+    : getApiDefaultEffortLevel(model)
+}
+
+/**
  * Resolve the effort level to show the user. Wraps resolveAppliedEffort with
- * the level the API uses when no effort param is sent: the model's published
- * default from the registry (e.g. 'medium' on Opus/Sonnet 5.6), else 'high'.
+ * getApiDefaultEffortLevel for the case where no effort param is sent.
  * Single source of truth for the status bar and /effort output (CC-1088).
  */
 export function getDisplayedEffortLevel(
   model: string,
   appStateEffort: EffortValue | undefined,
 ): EffortLevel {
-  const resolved =
-    resolveAppliedEffort(model, appStateEffort) ??
-    getModelDescriptor(getCanonicalName(model))?.apiDefaultEffort ??
-    'high'
-  return convertEffortValueToLevel(resolved)
+  const resolved = resolveAppliedEffort(model, appStateEffort)
+  return resolved !== undefined
+    ? convertEffortValueToLevel(resolved)
+    : getApiDefaultEffortLevel(model)
 }
 
 /**

@@ -4,7 +4,7 @@ import { Box, Text } from '../ink.js';
 import { isMaxSubscriber, isProSubscriber, isTeamSubscriber } from '../utils/auth.js';
 import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js';
 import type { EffortLevel } from '../utils/effort.js';
-import { convertEffortValueToLevel, getDefaultEffortForModel, getOpusDefaultEffortConfig, toPersistableEffort } from '../utils/effort.js';
+import { getModelDefaultEffortLevel, getOpusDefaultEffortConfig, toPersistableEffort } from '../utils/effort.js';
 import { parseUserSpecifiedModel } from '../utils/model/model.js';
 import { updateSettingsForSource } from '../utils/settings/settings.js';
 import type { OptionWithDescription } from './CustomSelect/select.js';
@@ -78,8 +78,7 @@ export function EffortCallout(t0) {
   useEffect(t5, t6);
   let t7;
   if ($[7] !== model) {
-    const defaultEffort = getDefaultEffortForModel(model);
-    t7 = defaultEffort ? convertEffortValueToLevel(defaultEffort) : "high";
+    t7 = getModelDefaultEffortLevel(model);
     $[7] = model;
     $[8] = t7;
   } else {

@@ -680,20 +680,26 @@ function replaceOutputFormatWithXml(systemPrompt: string): string {
  * stop_reason=max_tokens yields an empty text response → parseXmlBlock('')
  * → null → "unparseable" → safe commands blocked.
  *
- * Returns [disableThinking, headroom] — tuple instead of named object so
- * property-name strings don't survive minification into external builds.
+ * Temperature travels with the thinking decision: the classifier wants
+ * temperature 0, but the API only accepts temperature 1 while thinking is on,
+ * so a model that keeps thinking on gets no temperature at all (the server
+ * default, 1). Sending 0 there is the same 400 as sending `disabled`.
+ *
+ * Returns [disableThinking, headroom, temperature] — tuple instead of named
+ * object so property-name strings don't survive minification into external
+ * builds.
  */
 export function getClassifierThinkingConfig(
   model: string,
-): [false | undefined, number] {
+): [false | undefined, number, 0 | undefined] {
   if (
     isAlwaysOnThinkingModel(getCanonicalName(model)) ||
     (process.env.USER_TYPE === 'ant' &&
       resolveAntModel(model)?.alwaysOnThinking)
   ) {
-    return [undefined, 2048]
+    return [undefined, 2048, undefined]
   }
-  return [false, 0]
+  return [false, 0, 0]
 }
 
 /**
@@ -756,7 +762,8 @@ async function classifyYoloActionXml(
   let stage1MsgId: string | undefined
   let stage1Opts: Parameters<typeof sideQuery>[0] | undefined
   const overallStart = Date.now()
-  const [disableThinking, thinkingPadding] = getClassifierThinkingConfig(model)
+  const [disableThinking, thinkingPadding, classifierTemperature] =
+    getClassifierThinkingConfig(model)
 
   // Wrap transcript entries in <transcript> tags for the XML classifier.
   // Wrap all content (transcript + action) in <transcript> tags.
@@ -785,7 +792,7 @@ async function classifyYoloActionXml(
         max_tokens: (mode === 'fast' ? 256 : 64) + thinkingPadding,
         system: systemBlocks,
         skipSystemPromptPrefix: true,
-        temperature: 0,
+        temperature: classifierTemperature,
         thinking: disableThinking,
         messages: [
           ...prefixMessages,
@@ -872,7 +879,7 @@ async function classifyYoloActionXml(
       max_tokens: 4096 + thinkingPadding,
       system: systemBlocks,
       skipSystemPromptPrefix: true,
-      temperature: 0,
+      temperature: classifierTemperature,
       thinking: disableThinking,
       messages: [
         ...prefixMessages,
@@ -1132,7 +1139,8 @@ export async function classifyYoloAction(
       getTwoStageMode(),
     )
   }
-  const [disableThinking, thinkingPadding] = getClassifierThinkingConfig(model)
+  const [disableThinking, thinkingPadding, classifierTemperature] =
+    getClassifierThinkingConfig(model)
   try {
     const start = Date.now()
     const sideQueryOpts = {
@@ -1146,7 +1154,7 @@ export async function classifyYoloAction(
         },
       ],
       skipSystemPromptPrefix: true,
-      temperature: 0,
+      temperature: classifierTemperature,
       thinking: disableThinking,
       messages: [
         ...prefixMessages,

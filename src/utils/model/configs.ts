@@ -233,9 +233,12 @@ export const CLAUDE_HAIKU_5_5_CONFIG = {
   openai: 'claude-haiku-5-5',
 } as const satisfies ModelConfig
 
-// Opus 5.6 / Sonnet 5.6 / Mythos 5.2: Anthropic's model docs publish only the
-// `global.` Bedrock inference profile (bedrock-runtime), not a bare
-// `anthropic.` foundation ID, so the fallback uses that form.
+// Opus 5.6 / Sonnet 5.6 / Mythos 5.1 / Mythos 5.2: the Bedrock client is
+// AnthropicBedrock, which talks to bedrock-runtime (services/api/client.ts),
+// and Anthropic's model docs publish these models there only as the `global.`
+// cross-region inference profile. A bare `anthropic.` ID is either absent or,
+// for Mythos 5.1, the bedrock-mantle form, which bedrock-runtime does not
+// serve. So the fallback uses the `global.` form.
 export const CLAUDE_OPUS_5_6_CONFIG = {
   firstParty: 'claude-opus-5-6',
   bedrock: 'global.anthropic.claude-opus-5-6',
@@ -252,12 +255,9 @@ export const CLAUDE_SONNET_5_6_CONFIG = {
   openai: 'claude-sonnet-5-6',
 } as const satisfies ModelConfig
 
-// Mythos 5.1 is published under both a bare `anthropic.` ID (bedrock-mantle)
-// and a `global.` profile (bedrock-runtime); the bare form matches the other
-// 5-series fallbacks.
 export const CLAUDE_MYTHOS_5_1_CONFIG = {
   firstParty: 'claude-mythos-5-1',
-  bedrock: 'anthropic.claude-mythos-5-1',
+  bedrock: 'global.anthropic.claude-mythos-5-1',
   vertex: 'claude-mythos-5-1',
   foundry: 'claude-mythos-5-1',
   openai: 'claude-mythos-5-1',

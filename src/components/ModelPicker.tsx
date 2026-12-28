@@ -9,7 +9,7 @@ import { getOllamaAuth, isOllamaSubscriber, setOllamaModel } from 'src/utils/aut
 import { Box, Text, useInput } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { useAppState, useSetAppState } from '../state/AppState.js';
-import { convertEffortValueToLevel, type EffortLevel, getDefaultEffortForModel, modelSupportsEffort, modelSupportsMaxEffort, resolvePickerEffortPersistence, toPersistableEffort } from '../utils/effort.js';
+import { convertEffortValueToLevel, type EffortLevel, getModelDefaultEffortLevel, modelSupportsEffort, modelSupportsMaxEffort, resolvePickerEffortPersistence, toPersistableEffort } from '../utils/effort.js';
 import { getDefaultMainLoopModel, type ModelSetting, modelDisplayString, parseUserSpecifiedModel } from '../utils/model/model.js';
 import { getModelPickerOptions, getModelFamilies, FAMILY_PREFIX, type ModelFamily } from '../utils/model/modelOptions.js';
 import { isModelAllowed } from '../utils/model/modelAllowlist.js';
@@ -686,6 +686,5 @@ function cycleEffortLevel(current: EffortLevel, direction: 'left' | 'right', inc
 }
 function getDefaultEffortLevelForOption(value?: string): EffortLevel {
   const resolved = resolveOptionModel(value) ?? getDefaultMainLoopModel();
-  const defaultValue = getDefaultEffortForModel(resolved);
-  return defaultValue !== undefined ? convertEffortValueToLevel(defaultValue) : 'high';
+  return getModelDefaultEffortLevel(resolved);
 }

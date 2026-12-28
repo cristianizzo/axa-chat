@@ -24,7 +24,10 @@ const { getModelDescriptor, isAlwaysOnThinkingModel } = await import(
 )
 const { getRefusalFallbackModel, parseUserSpecifiedModel, getCanonicalName } =
   await import('./model.js')
-const { getDisplayedEffortLevel } = await import('../effort.js')
+const { getDisplayedEffortLevel, getModelDefaultEffortLevel } = await import(
+  '../effort.js'
+)
+const { ALL_MODEL_CONFIGS } = await import('./configs.js')
 const { getClassifierThinkingConfig } = await import(
   '../permissions/yoloClassifier.js'
 )
@@ -118,15 +121,21 @@ describe('always-on thinking', () => {
     'claude-mythos-5-2',
   ])('%s is always-on', model => {
     expect(isAlwaysOnThinkingModel(model)).toBe(true)
-    // The auto-mode classifier must not send thinking:{type:'disabled'}.
-    expect(getClassifierThinkingConfig(model)).toEqual([undefined, 2048])
+    // The auto-mode classifier must not send thinking:{type:'disabled'}, and
+    // must not send temperature 0 either: with thinking on the API accepts
+    // only temperature 1, so the field is omitted.
+    expect(getClassifierThinkingConfig(model)).toEqual([
+      undefined,
+      2048,
+      undefined,
+    ])
   })
 
   test.each(['claude-opus-5', 'claude-haiku-5-5', 'claude-opus-4-6'])(
     '%s is not always-on',
     model => {
       expect(isAlwaysOnThinkingModel(model)).toBe(false)
-      expect(getClassifierThinkingConfig(model)).toEqual([false, 0])
+      expect(getClassifierThinkingConfig(model)).toEqual([false, 0, 0])
     },
   )
 })
@@ -162,4 +171,29 @@ describe('displayed effort uses the model API default when none is sent', () => 
     )
     expect(getDisplayedEffortLevel('claude-fable-5-2', undefined)).toBe('high')
   })
+
+  // The /model picker and the effort callout show "the model's default";
+  // they must agree with the status bar, which reads the same registry field.
+  test.each([
+    ['claude-opus-5-6', 'medium'],
+    ['claude-sonnet-5-6', 'medium'],
+    ['claude-haiku-5-5', 'medium'],
+    ['claude-fable-5-2', 'high'],
+    ['claude-opus-4-1', 'high'],
+  ] as const)('%s model default effort is %s', (model, level) => {
+    expect(getModelDefaultEffortLevel(model)).toBe(level)
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'unset'
+    expect(getDisplayedEffortLevel(model, undefined)).toBe(level)
+  })
+})
+
+describe('Bedrock fallback IDs', () => {
+  // AnthropicBedrock targets bedrock-runtime, where these models are
+  // published only as the global cross-region inference profile.
+  test.each(['opus56', 'sonnet56', 'mythos51', 'mythos52', 'fable52'] as const)(
+    '%s uses the global. inference profile',
+    key => {
+      expect(ALL_MODEL_CONFIGS[key].bedrock).toStartWith('global.anthropic.')
+    },
+  )
 })
