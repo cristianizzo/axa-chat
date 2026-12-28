@@ -207,6 +207,10 @@ import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
 import { isAlwaysOnThinkingModel } from '../../utils/model/registry.js'
 import {
+  resolveRequestTemperature,
+  resolveRequestToolChoice,
+} from '../../utils/model/requestCompat.js'
+import {
   normalizeModelStringForAPI,
   parseUserSpecifiedModel,
 } from '../../utils/model/model.js'
@@ -1775,9 +1779,21 @@ async function* queryModel(
 
     // Only send temperature when thinking is disabled — the API requires
     // temperature: 1 when thinking is enabled, which is already the default.
-    const temperature = !hasThinking
-      ? (options.temperatureOverride ?? 1)
-      : undefined
+    // requestCompat then drops it for models that accept only the default
+    // (4.7 and later), where an override such as the hooks' 0 is a 400.
+    const temperature = resolveRequestTemperature(
+      options.model,
+      !hasThinking ? (options.temperatureOverride ?? 1) : undefined,
+    )
+    // A forced tool_choice is a 400 on some models; requestCompat downgrades
+    // it to auto. The instruction it returns is not added here: the one
+    // caller that forces a tool through this path (WebSearchTool) already
+    // asks for the search in its own prompt, and runs the same prompt
+    // unforced on its other branch.
+    const toolChoice = resolveRequestToolChoice(
+      options.model,
+      options.toolChoice,
+    ).toolChoice
 
     lastRequestBetas = betasParams
 
@@ -1810,7 +1826,7 @@ async function* queryModel(
       ),
       system,
       tools: allTools,
-      tool_choice: options.toolChoice,
+      tool_choice: toolChoice,
       ...(useBetas && { betas: betasParams }),
       metadata: getAPIMetadata(),
       max_tokens: maxOutputTokens,
@@ -1846,7 +1862,8 @@ async function* queryModel(
       logAPIQuery({
         model: options.model,
         messagesLength: logMessagesLength,
-        temperature: options.temperatureOverride ?? 1,
+        // What was sent; an omitted temperature is the server default, 1.
+        temperature: queryParams.temperature ?? 1,
         betas: logBetas,
         permissionMode: permissionContext.mode,
         querySource: options.querySource,

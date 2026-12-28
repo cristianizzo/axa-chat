@@ -18,6 +18,10 @@ import { getAnthropicClient } from '../services/api/client.js'
 import { getModelBetas, modelSupportsStructuredOutputs } from './betas.js'
 import { computeFingerprint } from './fingerprint.js'
 import { normalizeModelStringForAPI } from './model/model.js'
+import {
+  resolveRequestTemperature,
+  resolveRequestToolChoice,
+} from './model/requestCompat.js'
 
 type MessageParam = Anthropic.MessageParam
 type TextBlockParam = Anthropic.TextBlockParam
@@ -144,6 +148,13 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
   const fingerprint = computeFingerprint(messageText, ANTHROPIC_COMPAT_CLAUDE_CODE_VERSION)
   const attributionHeader = getAttributionHeader(fingerprint)
 
+  // Some Claude models reject temperatures other than the default and forced
+  // tool calls; requestCompat decides for the model and backend together, so
+  // callers ask for what they want and this is the one place it is adjusted.
+  const sentTemperature = resolveRequestTemperature(model, temperature)
+  const { toolChoice: sentToolChoice, instruction: toolChoiceInstruction } =
+    resolveRequestToolChoice(model, tool_choice)
+
   // Build system as array to keep attribution header in its own block
   // (prevents server-side parsing from including system content in cc_entrypoint)
   const systemBlocks: TextBlockParam[] = [
@@ -165,6 +176,11 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
       : system
         ? [{ type: 'text' as const, text: system }]
         : []),
+    // Last, after any cache_control the caller placed, so the downgrade does
+    // not move the caller's cached prefix.
+    toolChoiceInstruction
+      ? { type: 'text' as const, text: toolChoiceInstruction }
+      : null,
   ].filter((block): block is TextBlockParam => block !== null)
 
   let thinkingConfig: BetaThinkingConfigParam | undefined
@@ -187,9 +203,9 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
       system: systemBlocks,
       messages,
       ...(tools && { tools }),
-      ...(tool_choice && { tool_choice }),
+      ...(sentToolChoice && { tool_choice: sentToolChoice }),
       ...(output_format && { output_config: { format: output_format } }),
-      ...(temperature !== undefined && { temperature }),
+      ...(sentTemperature !== undefined && { temperature: sentTemperature }),
       ...(stop_sequences && { stop_sequences }),
       ...(thinkingConfig && { thinking: thinkingConfig }),
       ...(betas.length > 0 && { betas }),

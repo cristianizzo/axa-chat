@@ -30,6 +30,7 @@ import { extractTextContent } from '../messages.js'
 import { resolveAntModel } from '../model/antModels.js'
 import { getCanonicalName, getMainLoopModel } from '../model/model.js'
 import { isAlwaysOnThinkingModel } from '../model/registry.js'
+import { rejectsForcedToolUse } from '../model/requestCompat.js'
 import { getAutoModeConfig } from '../settings/settings.js'
 import { sideQuery } from '../sideQuery.js'
 import { jsonStringify } from '../slowOperations.js'
@@ -683,7 +684,11 @@ function replaceOutputFormatWithXml(systemPrompt: string): string {
  * Temperature travels with the thinking decision: the classifier wants
  * temperature 0, but the API only accepts temperature 1 while thinking is on,
  * so a model that keeps thinking on gets no temperature at all (the server
- * default, 1). Sending 0 there is the same 400 as sending `disabled`.
+ * default, 1). Sending 0 there is the same 400 as sending `disabled`. That is
+ * the thinking rule and holds for any model, including ant overrides the
+ * registry does not know. The separate rule that 4.7+ models accept only the
+ * default temperature even with thinking off is applied for every caller in
+ * sideQuery (utils/model/requestCompat.ts), not here.
  *
  * Returns [disableThinking, headroom, temperature] — tuple instead of named
  * object so property-name strings don't survive minification into external
@@ -1118,8 +1123,13 @@ export async function classifyYoloAction(
 
   const model = getClassifierModel()
 
-  // Dispatch to 2-stage XML classifier if enabled via GrowthBook
-  if (isTwoStageClassifierEnabled()) {
+  // Dispatch to 2-stage XML classifier if enabled via GrowthBook, or when the
+  // model rejects the forced tool_choice the tool path below depends on (Opus
+  // and Sonnet 5.5+, Fable and Mythos 5.1+). sideQuery would downgrade that
+  // to `auto`, which cannot guarantee the verdict tool is called; the XML
+  // path asks for a text verdict instead, needs no tool_choice at all, and
+  // already blocks on any reply it cannot parse.
+  if (isTwoStageClassifierEnabled() || rejectsForcedToolUse(model)) {
     return classifyYoloActionXml(
       prefixMessages,
       systemPrompt,

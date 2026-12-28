@@ -74,6 +74,26 @@ export type ModelDescriptor = {
    * still omit the parameter so the server default applies.
    */
   apiDefaultEffort?: 'medium' | 'high'
+  /**
+   * False when the API pins the sampling parameters: on anthropic-version
+   * 2023-06-01, "Claude 4.7 and later models" accept temperature only 1 and
+   * top_p only 0.99, and any other value is a 400 with or without thinking
+   * (thinking configuration docs, "Sampling parameters"). True for the 4.5/4.6
+   * generation, which accept 0–1 while thinking is off. Required rather than
+   * optional so a new descriptor has to answer it. Read via
+   * {@link acceptsCustomTemperature}; applied to outgoing requests by
+   * `utils/model/requestCompat.ts`.
+   */
+  acceptsCustomTemperature: boolean
+  /**
+   * False when the API rejects a forced tool call — `tool_choice` of type
+   * `tool` or `any` — with a 400 regardless of thinking settings (tool-use
+   * docs, "Forcing tool use"). The docs list exactly Fable 5.2, Fable 5.1,
+   * Mythos 5.2, Mythos 5.1, Opus 5.6, Opus 5.5, Sonnet 5.6 and Sonnet 5.5;
+   * Fable 5 and Mythos 5 are not on it. Read via {@link supportsForcedToolUse};
+   * applied to outgoing requests by `utils/model/requestCompat.ts`.
+   */
+  supportsForcedToolUse: boolean
   structuredOutputs: boolean
   maxOutput: { readonly default: number; readonly upperLimit: number }
   /** Knowledge cutoff string for the system prompt, or null if none. */
@@ -109,6 +129,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: false,
     maxEffort: false,
     adaptiveThinking: false,
+    acceptsCustomTemperature: true,
+    supportsForcedToolUse: true,
     structuredOutputs: true,
     maxOutput: OUT_32_64,
     knowledgeCutoff: 'February 2025',
@@ -124,6 +146,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: false,
     maxEffort: false,
     adaptiveThinking: false,
+    acceptsCustomTemperature: true,
+    supportsForcedToolUse: true,
     structuredOutputs: true,
     maxOutput: OUT_32_64,
     knowledgeCutoff: 'May 2025',
@@ -139,6 +163,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    acceptsCustomTemperature: true,
+    supportsForcedToolUse: true,
     structuredOutputs: true,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'May 2025',
@@ -155,6 +181,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2025',
@@ -170,6 +198,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2025',
@@ -185,6 +215,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
     apiDefaultEffort: 'high',
     structuredOutputs: false,
     maxOutput: OUT_64_128,
@@ -201,6 +233,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: true,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     // Model docs: "Adaptive thinking is always on and can't be turned off."
     alwaysOnThinking: true,
     structuredOutputs: false,
@@ -220,6 +254,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Opus 5.5.
     maxEffort: true,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'medium',
     // Not stated on the model page; mirrors Opus 5.5.
@@ -238,6 +274,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: false,
     maxEffort: false,
     adaptiveThinking: false,
+    acceptsCustomTemperature: true,
+    supportsForcedToolUse: true,
     structuredOutputs: true,
     maxOutput: OUT_32_64,
     knowledgeCutoff: 'January 2025',
@@ -253,6 +291,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: true,
+    supportsForcedToolUse: true,
     structuredOutputs: true,
     maxOutput: OUT_32_128,
     knowledgeCutoff: 'August 2025',
@@ -268,6 +308,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
     knowledgeCutoff: 'January 2026',
@@ -283,6 +325,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     // Model docs: `thinking: {type: "disabled"}` returns a 400 on Sonnet 5.5.
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
@@ -303,6 +347,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Sonnet 5.5.
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'medium',
     // Not stated on the model page; mirrors Sonnet 5.5.
@@ -322,6 +368,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
     apiDefaultEffort: 'medium',
     structuredOutputs: true,
     maxOutput: OUT_64_128,
@@ -338,6 +386,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
     alwaysOnThinking: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
@@ -354,6 +404,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     alwaysOnThinking: true,
     structuredOutputs: false,
     maxOutput: OUT_64_128,
@@ -370,6 +422,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
     structuredOutputs: false,
@@ -387,6 +441,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     effort: true,
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: true,
     // Shares Fable 5's specifications (see below), including always-on thinking.
     alwaysOnThinking: true,
     structuredOutputs: false,
@@ -409,6 +465,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Fable.
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
     // Not stated on the model page; mirrors Fable.
@@ -429,6 +487,8 @@ export const MODEL_REGISTRY: readonly ModelDescriptor[] = [
     // Not stated on the model page; mirrors Fable.
     maxEffort: false,
     adaptiveThinking: true,
+    acceptsCustomTemperature: false,
+    supportsForcedToolUse: false,
     alwaysOnThinking: true,
     apiDefaultEffort: 'high',
     // Not stated on the model page; mirrors Fable.
@@ -584,6 +644,30 @@ export function isAlwaysOnThinkingModel(
   model: string | undefined | null,
 ): boolean {
   return getModelDescriptor(model)?.alwaysOnThinking === true
+}
+
+/**
+ * Whether a temperature other than the API default may be sent to this model.
+ * Unregistered and non-Claude models return true, so they keep whatever the
+ * caller asked for. Same caveat as {@link getModelDescriptor} about raw
+ * settings overrides. This answers for the model only; whether the backend is
+ * Anthropic's at all is decided in `requestCompat.ts`.
+ */
+export function acceptsCustomTemperature(
+  model: string | undefined | null,
+): boolean {
+  return getModelDescriptor(model)?.acceptsCustomTemperature ?? true
+}
+
+/**
+ * Whether this model accepts `tool_choice` of type `tool` or `any`.
+ * Unregistered and non-Claude models return true. Same caveats as
+ * {@link acceptsCustomTemperature}.
+ */
+export function supportsForcedToolUse(
+  model: string | undefined | null,
+): boolean {
+  return getModelDescriptor(model)?.supportsForcedToolUse ?? true
 }
 
 /** The single model that currently backs premium fast mode, if any. */
