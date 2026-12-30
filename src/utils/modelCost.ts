@@ -273,13 +273,37 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
   )
 }
 
+/**
+ * The model a request is about to be served by, for pricing it later.
+ *
+ * On a third-party account a Claude ID or alias (an agent's `model: sonnet`)
+ * is swapped for the provider's own model at the network boundary, and pricing
+ * the response as Sonnet would report many times what the account was billed.
+ * Identity for Anthropic and for the cloud backends.
+ *
+ * Call this when the request is sent and keep the answer; do not call it when
+ * the response arrives. It reads the active account, and that is shared
+ * config: `/switch-account` in this or any other window can move it while a
+ * response is still streaming, and the usage would then be priced as a model
+ * that never served it. {@link getModelCosts} deliberately takes the result
+ * rather than doing this itself.
+ *
+ * @param model - The model the request names, before provider translation
+ * @returns The ID to hand to {@link calculateUSDCost} for that request
+ */
+export function getServedModelForCost(model: string): string {
+  return getDisplayModelForActiveProvider(model)
+}
+
+/**
+ * Rates for a model ID. The ID is priced as given: it is never translated
+ * through the active account here, so a priced model gets the same answer
+ * whenever it is asked and whichever account is active by then. Pass the model
+ * that was served — see {@link getServedModelForCost}. (An ID with no price at
+ * all still falls back to the default model's rates and flags the session.)
+ */
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
-  // Price the model that was served, not the one that was asked for. On a
-  // third-party account a Claude ID or alias (an agent's `model: sonnet`) is
-  // swapped for the provider's own model at the network boundary, and pricing
-  // the request as Sonnet would report many times what the account was
-  // billed. Identity for Anthropic and for the cloud backends.
-  const shortName = getCanonicalName(getDisplayModelForActiveProvider(model))
+  const shortName = getCanonicalName(model)
 
   // Must run before the unknown-model fallback below, which would otherwise
   // price a Codex turn at the default main-loop model's rate ($5/$25 per Mtok)

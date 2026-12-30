@@ -23,6 +23,7 @@ const FILE_ENV_KEYS = [
   'CLAUDE_CODE_SIMPLE',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
   'ANTHROPIC_MODEL',
   'ANTHROPIC_SMALL_FAST_MODEL',
   'CLAUDE_CODE_USE_BEDROCK',
@@ -41,6 +42,7 @@ process.env.CLAUDE_CODE_SIMPLE = '1'
 process.env.ANTHROPIC_API_KEY = 'sk-ant-test-not-a-key'
 process.env.ANTHROPIC_AUTH_TOKEN = 'anthropic-token-not-a-key'
 for (const k of [
+  'ANTHROPIC_BASE_URL',
   'ANTHROPIC_MODEL',
   'ANTHROPIC_SMALL_FAST_MODEL',
   'CLAUDE_CODE_USE_BEDROCK',
@@ -101,7 +103,12 @@ const { getContextWindowForModel, getModelMaxOutputTokens } = await import(
   '../../utils/context.js'
 )
 const { modelSupportsThinking } = await import('../../utils/thinking.js')
-const { calculateUSDCost } = await import('../../utils/modelCost.js')
+const { calculateUSDCost, getServedModelForCost } = await import(
+  '../../utils/modelCost.js'
+)
+const { stripForeignSignatureBlocks } = await import(
+  '../../utils/foreignSignatures.js'
+)
 const { hasUnknownModelCost, resetCostState } = await import(
   '../../bootstrap/state.js'
 )
@@ -593,11 +600,40 @@ describe('cost', () => {
   test('a Claude alias is priced as the model that served it, not as Claude', () => {
     resetCostState()
     // Sonnet 4.5 is $3 per million input; the request went out as the default.
-    expect(calculateUSDCost('claude-sonnet-4-5', usage(1_000_000, 0))).toBeCloseTo(0.33, 9)
+    const served = getServedModelForCost('claude-sonnet-4-5')
+    expect(served).toBe(DEFAULT_ID)
+    expect(calculateUSDCost(served, usage(1_000_000, 0))).toBeCloseTo(0.33, 9)
     expect(hasUnknownModelCost()).toBe(false)
     // Control: on an Anthropic account the same ID keeps Claude's price.
     setActiveAuthProviderForSession('anthropic')
+    expect(getServedModelForCost('claude-sonnet-4-5')).toBe('claude-sonnet-4-5')
     expect(calculateUSDCost('claude-sonnet-4-5', usage(1_000_000, 0))).toBeCloseTo(3, 9)
+  })
+
+  test('the price is fixed when the request is sent, not when the usage arrives', () => {
+    // A response still streaming from OpenUncensored when the account moves
+    // to Anthropic (this window, or any other: the active account is shared
+    // config) is billed by the provider that is serving it.
+    const sentOnOpenUncensored = getServedModelForCost('claude-sonnet-4-5')
+    setActiveAuthProviderForSession('anthropic')
+    expect(
+      calculateUSDCost(sentOnOpenUncensored, usage(1_000_000, 0)),
+    ).toBeCloseTo(0.33, 9)
+
+    // And the other way round: sent to Anthropic, account moves here.
+    const sentOnAnthropic = getServedModelForCost('claude-sonnet-4-5')
+    setActiveAuthProviderForSession(OU)
+    expect(calculateUSDCost(sentOnAnthropic, usage(1_000_000, 0))).toBeCloseTo(3, 9)
+  })
+
+  test('a priced ID costs the same whatever account is active', () => {
+    // The half that makes the test above mean something: pricing itself must
+    // not look at the active account, or the captured ID would be re-mapped.
+    for (const provider of [OU, 'anthropic', 'deepseek', 'openai-codex'] as const) {
+      setActiveAuthProviderForSession(provider)
+      expect(calculateUSDCost('claude-sonnet-4-5', usage(1_000_000, 0))).toBeCloseTo(3, 9)
+      expect(calculateUSDCost(DEFAULT_ID, usage(1_000_000, 0))).toBeCloseTo(0.33, 9)
+    }
   })
 
   test.each([
@@ -610,5 +646,127 @@ describe('cost', () => {
     resetCostState()
     calculateUSDCost(id, usage(10, 10))
     expect(hasUnknownModelCost()).toBe(true)
+  })
+})
+
+describe('a transcript resumed under another backend', () => {
+  // What a turn on OpenUncensored leaves in the transcript: the endpoint
+  // returns thinking with `signature: ""` (measured), under whatever model ID
+  // served it.
+  const turn = (model: string, signature: string | undefined) =>
+    ({
+      type: 'assistant',
+      uuid: `${model}-${signature}`,
+      message: {
+        role: 'assistant',
+        model,
+        content: [
+          {
+            type: 'thinking',
+            thinking: 'weighing it',
+            ...(signature !== undefined && { signature }),
+          },
+          { type: 'text', text: 'done' },
+        ],
+      },
+    }) as never
+  const user = { type: 'user', uuid: 'u', message: { role: 'user', content: 'hi' } } as never
+  const blockTypes = (messages: unknown[]) =>
+    (messages as { type: string; message: { content: { type: string }[] } }[])
+      .filter(m => m.type === 'assistant')
+      .map(m => m.message.content.map(b => b.type))
+
+  // A new process: nothing in it ran /switch-account, so the in-session strip
+  // never happened and only the request-time one stands between the
+  // transcript and the API.
+  test('an unlisted ID\'s unsigned thinking does not reach Anthropic', () => {
+    setActiveAuthProviderForSession('anthropic')
+    // The precondition that makes this the hard case: nothing owns the ID, so
+    // the recorded model cannot mark the message as foreign.
+    expect(isModelOwnedByACatalog(UNLISTED_ID)).toBe(false)
+    expect(isServableByActiveProvider(UNLISTED_ID)).toBe(true)
+
+    const transcript = [user, turn(UNLISTED_ID, '')]
+    expect(blockTypes(stripForeignSignatureBlocks(transcript))).toEqual([['text']])
+  })
+
+  test('a block with no signature field at all goes the same way', () => {
+    setActiveAuthProviderForSession('anthropic')
+    expect(
+      blockTypes(stripForeignSignatureBlocks([turn(UNLISTED_ID, undefined)])),
+    ).toEqual([['text']])
+  })
+
+  test('Anthropic keeps the thinking it signed, and its redacted thinking', () => {
+    setActiveAuthProviderForSession('anthropic')
+    const signed = turn('claude-sonnet-4-5', 'EqQBCkYIAxgC')
+    const redacted = {
+      type: 'assistant',
+      uuid: 'r',
+      message: {
+        role: 'assistant',
+        model: 'claude-sonnet-4-5',
+        content: [
+          { type: 'redacted_thinking', data: 'opaque' },
+          { type: 'text', text: 'done' },
+        ],
+      },
+    } as never
+    const transcript = [signed, redacted]
+    // Untouched means the same array: the prompt-cache prefix is unchanged.
+    expect(stripForeignSignatureBlocks(transcript)).toBe(transcript)
+  })
+
+  test('only the unsigned block is dropped from a mixed transcript', () => {
+    setActiveAuthProviderForSession('anthropic')
+    const signed = turn('claude-sonnet-4-5', 'EqQBCkYIAxgC')
+    const out = stripForeignSignatureBlocks([signed, turn(UNLISTED_ID, '')])
+    expect(blockTypes(out)).toEqual([['thinking', 'text'], ['text']])
+    expect(out[0]).toBe(signed)
+  })
+
+  test.each([
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY',
+  ])('%s: dropped too, whatever account is logged in', flag => {
+    process.env[flag] = '1'
+    try {
+      expect(
+        blockTypes(stripForeignSignatureBlocks([turn(UNLISTED_ID, '')])),
+      ).toEqual([['text']])
+    } finally {
+      delete process.env[flag]
+    }
+  })
+
+  test('OpenUncensored gets its own unsigned thinking back', () => {
+    // Measured: the endpoint accepts a replayed empty-signature block.
+    const transcript = [turn(UNLISTED_ID, ''), turn(DEFAULT_ID, '')]
+    expect(stripForeignSignatureBlocks(transcript)).toBe(transcript)
+  })
+
+  test('a custom ANTHROPIC_BASE_URL is left alone', () => {
+    setActiveAuthProviderForSession('anthropic')
+    process.env.ANTHROPIC_BASE_URL = 'https://proxy.example.test'
+    try {
+      const transcript = [turn(UNLISTED_ID, '')]
+      expect(stripForeignSignatureBlocks(transcript)).toBe(transcript)
+    } finally {
+      delete process.env.ANTHROPIC_BASE_URL
+    }
+  })
+
+  test('a catalog ID is still stripped whole, by its recorded model', () => {
+    // The path that already worked, and must keep working behind a proxy too.
+    setActiveAuthProviderForSession('anthropic')
+    process.env.ANTHROPIC_BASE_URL = 'https://proxy.example.test'
+    try {
+      expect(
+        blockTypes(stripForeignSignatureBlocks([turn(DEFAULT_ID, '')])),
+      ).toEqual([['text']])
+    } finally {
+      delete process.env.ANTHROPIC_BASE_URL
+    }
   })
 })

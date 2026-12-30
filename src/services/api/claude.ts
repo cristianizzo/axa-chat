@@ -181,7 +181,10 @@ import {
 import { returnValue } from 'src/utils/generators.js'
 import { headlessProfilerCheckpoint } from 'src/utils/headlessProfiler.js'
 import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js'
-import { calculateUSDCost } from 'src/utils/modelCost.js'
+import {
+  calculateUSDCost,
+  getServedModelForCost,
+} from 'src/utils/modelCost.js'
 import { endQueryProfile, queryCheckpoint } from 'src/utils/queryProfiler.js'
 import {
   modelSupportsAdaptiveThinking,
@@ -1576,6 +1579,11 @@ async function* queryModel(
   const startIncludingRetries = Date.now()
   let start = Date.now()
   let attemptNumber = 0
+  // What this request will be priced as, fixed when it is sent rather than
+  // read when the usage arrives: the active account can change in between.
+  // Refreshed per attempt, because a retry builds its client from whatever
+  // account is active by then.
+  let servedModelForCost = getServedModelForCost(resolvedModel)
   const attemptStartTimes: number[] = []
   let stream: Stream<BetaRawMessageStreamEvent> | undefined = undefined
   let streamRequestId: string | null | undefined = undefined
@@ -1920,6 +1928,7 @@ async function* queryModel(
         }),
       async (anthropic, attempt, context) => {
         attemptNumber = attempt
+        servedModelForCost = getServedModelForCost(resolvedModel)
         isFastModeRequest = context.fastMode ?? false
         start = Date.now()
         attemptStartTimes.push(start)
@@ -2733,6 +2742,7 @@ async function* queryModel(
         paramsFromContext,
         (attempt, _startTime, tokens) => {
           attemptNumber = attempt
+          servedModelForCost = getServedModelForCost(resolvedModel)
           maxOutputTokens = tokens
         },
         params => captureAPIRequest(params, options.querySource),
@@ -2866,6 +2876,7 @@ async function* queryModel(
           paramsFromContext,
           (attempt, _startTime, tokens) => {
             attemptNumber = attempt
+            servedModelForCost = getServedModelForCost(resolvedModel)
             maxOutputTokens = tokens
           },
           params => captureAPIRequest(params, options.querySource),

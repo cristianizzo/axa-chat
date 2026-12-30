@@ -19,6 +19,10 @@ import {
   isRetiredModelOfActiveProvider,
   isServableByActiveProvider,
 } from './model/model.js'
+import {
+  getAPIProvider,
+  isFirstPartyAnthropicBaseUrl,
+} from './model/providers.js'
 
 /**
  * Whether an assistant message was produced under a different provider than the
@@ -45,6 +49,31 @@ function isFromAnotherAccount(model: unknown): boolean {
 }
 
 /**
+ * Whether the backend about to receive the request signs its own thinking
+ * blocks and therefore cannot have produced one without a signature.
+ *
+ * Anthropic's API and the three clouds that serve its models. A custom
+ * `ANTHROPIC_BASE_URL` is left out on purpose: what sits behind a proxy is
+ * unknown, it may be the very thing that emitted the unsigned block, and
+ * OpenUncensored was measured accepting its own back.
+ *
+ * Asks about the backend, not the account — with CLAUDE_CODE_USE_BEDROCK set
+ * the active account can be anything and the request still goes to Bedrock.
+ */
+function backendSignsItsThinking(): boolean {
+  switch (getAPIProvider()) {
+    case 'firstParty':
+      return isFirstPartyAnthropicBaseUrl()
+    case 'bedrock':
+    case 'vertex':
+    case 'foundry':
+      return true
+    default:
+      return false
+  }
+}
+
+/**
  * Drops thinking/redacted_thinking/connector_text left by an account that is no
  * longer the one serving this session.
  *
@@ -65,13 +94,25 @@ function isFromAnotherAccount(model: unknown): boolean {
  * blocks — that is today's behaviour, and getAssistantMessageFromError names
  * the recovery if the API then rejects them.
  *
+ * One kind of block does establish its origin without the model's help: a
+ * `thinking` block with an empty signature. Ollama and OpenUncensored return
+ * those, and both serve model IDs no catalog owns, so `message.model` cannot
+ * mark them foreign — while an Anthropic backend never issues one. When the
+ * request is going to such a backend they are dropped from every message,
+ * whatever it says its model was. Nothing is lost: with no signature there is
+ * nothing for that backend to verify the reasoning against. Whether Anthropic
+ * answers an empty signature with a 400 or lets it through was not measured;
+ * the strip does not depend on which.
+ *
  * @returns The input untouched when nothing is foreign, so a single-account
  * session keeps a byte-identical prefix and its prompt cache.
  */
 export function stripForeignSignatureBlocks<T extends Message>(
   messages: T[],
 ): T[] {
-  return stripSignatureBlocksWhere(messages, msg =>
-    isFromAnotherAccount(msg.message.model),
-  )
+  const dropUnsigned = backendSignsItsThinking()
+  return stripSignatureBlocksWhere(messages, msg => {
+    if (isFromAnotherAccount(msg.message.model)) return true
+    return dropUnsigned ? 'unsigned' : false
+  })
 }
