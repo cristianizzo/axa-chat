@@ -846,6 +846,11 @@ export async function* executeNonStreamingRequest(
     model: string
     fetchOverride?: Options['fetchOverride']
     source: string
+    /**
+     * Runs each time a client is built, not each attempt: the place to capture
+     * anything that must describe the account serving the request.
+     */
+    onClientCreate?: () => void
   },
   retryOptions: {
     model: string
@@ -867,13 +872,15 @@ export async function* executeNonStreamingRequest(
 ): AsyncGenerator<SystemAPIErrorMessage, BetaMessage> {
   const fallbackTimeoutMs = getNonstreamingFallbackTimeoutMs()
   const generator = withRetry(
-    () =>
-      getAnthropicClient({
+    () => {
+      clientOptions.onClientCreate?.()
+      return getAnthropicClient({
         maxRetries: 0,
         model: clientOptions.model,
         fetchOverride: clientOptions.fetchOverride,
         source: clientOptions.source,
-      }),
+      })
+    },
     async (anthropic, attempt, context) => {
       const start = Date.now()
       const retryParams = paramsFromContext(context)
@@ -1582,8 +1589,10 @@ async function* queryModel(
   let attemptNumber = 0
   // What this request will be priced as, fixed when it is sent rather than
   // read when the usage arrives: the active account can change in between.
-  // Refreshed per attempt, because a retry builds its client from whatever
-  // account is active by then.
+  // Captured where the client is built, and kept for as long as that client
+  // is: withRetry reuses it across ordinary 429/529 retries, so an attempt
+  // after an account switch is still served by the first account, and only a
+  // rebuilt client (401, stale connection) follows the new one.
   let servedModelForCost = getServedModelForCost(resolvedModel)
   const attemptStartTimes: number[] = []
   let stream: Stream<BetaRawMessageStreamEvent> | undefined = undefined
@@ -1928,16 +1937,17 @@ async function* queryModel(
   try {
     queryCheckpoint('query_client_creation_start')
     const generator = withRetry(
-      () =>
-        getAnthropicClient({
+      () => {
+        servedModelForCost = getServedModelForCost(resolvedModel)
+        return getAnthropicClient({
           maxRetries: 0, // Disabled auto-retry in favor of manual implementation
           model: options.model,
           fetchOverride: options.fetchOverride,
           source: options.querySource,
-        }),
+        })
+      },
       async (anthropic, attempt, context) => {
         attemptNumber = attempt
-        servedModelForCost = getServedModelForCost(resolvedModel)
         isFastModeRequest = context.fastMode ?? false
         start = Date.now()
         attemptStartTimes.push(start)
@@ -2738,7 +2748,13 @@ async function* queryModel(
           : 'other') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
       const result = yield* executeNonStreamingRequest(
-        { model: options.model, source: options.querySource },
+        {
+          model: options.model,
+          source: options.querySource,
+          onClientCreate: () => {
+            servedModelForCost = getServedModelForCost(resolvedModel)
+          },
+        },
         {
           model: options.model,
           fallbackModel: options.fallbackModel,
@@ -2751,7 +2767,6 @@ async function* queryModel(
         paramsFromContext,
         (attempt, _startTime, tokens) => {
           attemptNumber = attempt
-          servedModelForCost = getServedModelForCost(resolvedModel)
           maxOutputTokens = tokens
         },
         params => captureAPIRequest(params, options.querySource),
@@ -2874,7 +2889,13 @@ async function* queryModel(
       try {
         // Fall back to non-streaming mode
         const result = yield* executeNonStreamingRequest(
-          { model: options.model, source: options.querySource },
+          {
+            model: options.model,
+            source: options.querySource,
+            onClientCreate: () => {
+              servedModelForCost = getServedModelForCost(resolvedModel)
+            },
+          },
           {
             model: options.model,
             fallbackModel: options.fallbackModel,
@@ -2885,7 +2906,6 @@ async function* queryModel(
           paramsFromContext,
           (attempt, _startTime, tokens) => {
             attemptNumber = attempt
-            servedModelForCost = getServedModelForCost(resolvedModel)
             maxOutputTokens = tokens
           },
           params => captureAPIRequest(params, options.querySource),

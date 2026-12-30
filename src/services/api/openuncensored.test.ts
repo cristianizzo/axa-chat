@@ -800,6 +800,9 @@ describe('cost of a turn, through the request path', () => {
     // repeat would be replayed from the recording without a request.
     prompt: string,
     midStream: () => void,
+    // Runs while the first attempt is being refused with a 429, so the turn is
+    // answered by a retry on the client that attempt was sent with.
+    duringRefusal?: () => void,
   ) {
     const events: [string, unknown][] = [
       [
@@ -859,6 +862,16 @@ describe('cost of a turn, through the request path', () => {
         mcpTools: [],
         fetchOverride: (async (_input: unknown, init?: RequestInit) => {
           sent.push(JSON.parse(String(init?.body)).model)
+          if (duringRefusal && sent.length === 1) {
+            duringRefusal()
+            return new Response(
+              JSON.stringify({
+                type: 'error',
+                error: { type: 'rate_limit_error', message: 'slow down' },
+              }),
+              { status: 429, headers: { 'content-type': 'application/json' } },
+            )
+          }
           let next = 0
           return new Response(
             new ReadableStream({
@@ -891,6 +904,19 @@ describe('cost of a turn, through the request path', () => {
       setActiveAuthProviderForSession('anthropic'),
     )
     expect(sent).toEqual([DEFAULT_ID])
+    expect(cost).toBeCloseTo(0.33, 9)
+  })
+
+  test('nor does the account moving between a refused attempt and its retry', async () => {
+    // A 429 is retried on the client the first attempt was built with, so the
+    // retry is still served here whatever the active account has become.
+    const { cost, sent } = await costOfATurn(
+      'claude-sonnet-4-5',
+      'third',
+      () => {},
+      () => setActiveAuthProviderForSession('anthropic'),
+    )
+    expect(sent).toEqual([DEFAULT_ID, DEFAULT_ID])
     expect(cost).toBeCloseTo(0.33, 9)
   })
 })
