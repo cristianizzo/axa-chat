@@ -3,8 +3,8 @@
  *
  * {@link estimateTokenCountResponse} is the estimate itself, and every provider
  * that has no counting endpoint uses it: the Codex and DeepSeek adapters call
- * it from their own interceptors, and Ollama and Kimi reach it through the
- * wrapper below.
+ * it from their own interceptors, and Ollama, Kimi and OpenUncensored reach it
+ * through the wrapper below.
  *
  * {@link createCountTokensShim} is that wrapper. Ollama v0.14+ and Moonshot
  * both serve a native Anthropic `/v1/messages`, so unlike Codex they need no
@@ -14,6 +14,10 @@
  * locally and delegates everything else untouched. Nothing in it is specific to
  * either backend — it keys off the request path alone — so a third
  * native-Anthropic provider can reuse it unchanged.
+ *
+ * OpenUncensored is that third, for a different reason: it does serve the
+ * endpoint, but with an estimate measured no closer than this one, so the
+ * round trip buys nothing.
  */
 
 import { logError } from '../../utils/log.js'
@@ -24,8 +28,8 @@ type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respons
  * Builds an Anthropic-shaped `count_tokens` response from a local estimate.
  *
  * Shared by every provider that lacks the endpoint — the Codex and DeepSeek
- * adapters call it directly, and Ollama and Kimi reach it through the shim
- * below. It lived here and in both adapters, three copies whose comments had
+ * adapters call it directly, and Ollama, Kimi and OpenUncensored reach it through the
+ * shim below. It lived here and in both adapters, three copies whose comments had
  * already drifted apart.
  *
  * `roughTokenCountEstimation` is imported dynamically because

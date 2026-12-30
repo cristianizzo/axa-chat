@@ -32,6 +32,10 @@ import {
 import { GROK_PROVIDER_ID, resolveClaudeModelForGrok } from '../grok.js'
 import { KIMI_PROVIDER_ID } from '../kimi.js'
 import { OLLAMA_PROVIDER_ID } from '../ollama.js'
+import {
+  OPENUNCENSORED_PROVIDER_ID,
+  resolveModelForOpenUncensored,
+} from '../openuncensored.js'
 import { ANTHROPIC_PROVIDER, ANTHROPIC_PROVIDER_ID } from './anthropic.js'
 import type { ProviderModelCatalog } from './catalog.js'
 import { CODEX_PROVIDER } from './codex.js'
@@ -39,6 +43,7 @@ import { DEEPSEEK_PROVIDER } from './deepseek.js'
 import { GROK_PROVIDER } from './grok.js'
 import { KIMI_PROVIDER } from './kimi.js'
 import { OLLAMA_PROVIDER } from './ollama.js'
+import { OPENUNCENSORED_PROVIDER } from './openuncensored.js'
 import type { ProviderDescriptor } from './types.js'
 
 export { ANTHROPIC_PROVIDER_ID } from './anthropic.js'
@@ -67,6 +72,7 @@ const PROVIDER_TUPLE = [
   DEEPSEEK_PROVIDER,
   KIMI_PROVIDER,
   GROK_PROVIDER,
+  OPENUNCENSORED_PROVIDER,
 ] as const satisfies readonly ProviderDescriptor[]
 
 /**
@@ -89,6 +95,7 @@ const PROVIDER_IDS = [
   DEEPSEEK_PROVIDER_ID,
   KIMI_PROVIDER_ID,
   GROK_PROVIDER_ID,
+  OPENUNCENSORED_PROVIDER_ID,
 ] as const
 
 export type AuthProviderId = (typeof PROVIDER_IDS)[number]
@@ -113,6 +120,7 @@ export const PROVIDERS: Record<
   [DEEPSEEK_PROVIDER.id]: DEEPSEEK_PROVIDER,
   [KIMI_PROVIDER.id]: KIMI_PROVIDER,
   [GROK_PROVIDER.id]: GROK_PROVIDER,
+  [OPENUNCENSORED_PROVIDER.id]: OPENUNCENSORED_PROVIDER,
 }
 
 /**
@@ -252,6 +260,30 @@ export function getProviderModelCatalogForModel(
 }
 
 /**
+ * The context window a catalog declares for a model it serves.
+ *
+ * One window per catalog is the common case; `contextWindowByModel` is for the
+ * provider whose models differ, where sizing the small one at the large one's
+ * figure would mean autocompact never fires.
+ *
+ * @param model - A model ID
+ * @returns Its window, or undefined if no local catalog accepts the ID
+ */
+export function getCatalogContextWindowForModel(
+  model: string,
+): number | undefined {
+  const catalog = getProviderModelCatalogForModel(model)
+  if (!catalog) {
+    return undefined
+  }
+  const overrides = catalog.contextWindowByModel
+  if (overrides && Object.hasOwn(overrides, model)) {
+    return overrides[model]
+  }
+  return catalog.contextWindow
+}
+
+/**
  * Whether any local catalog claims a model ID, including one it has retired.
  *
  * The ownership half of {@link getProviderModelCatalogForModel}, which is
@@ -273,6 +305,64 @@ export function isModelOwnedByACatalog(model: string): boolean {
     provider =>
       provider.catalog?.acceptsModel(model) ||
       provider.catalog?.wasRetiredModel?.(model),
+  )
+}
+
+/**
+ * Whether some catalog other than the given provider's claims a model ID,
+ * retired IDs included.
+ *
+ * {@link isModelOwnedByACatalog} with one provider left out, for the provider
+ * that is asking about itself.
+ *
+ * @param model - A model ID
+ * @param provider - The provider whose own catalog does not count
+ * @returns Whether the ID is some other provider's
+ */
+function isModelOwnedByAnotherCatalog(
+  model: string,
+  provider: AuthProviderId,
+): boolean {
+  return ALL_PROVIDERS.some(
+    other =>
+      other.id !== provider &&
+      (other.catalog?.acceptsModel(model) ||
+        other.catalog?.wasRetiredModel?.(model)),
+  )
+}
+
+/**
+ * Whether a provider with a catalog can be sent a given model ID.
+ *
+ * The provider-scoped servability question, as opposed to the global ownership
+ * one `acceptsModel` answers. They are the same for every provider that lists
+ * all it serves. They differ for one that sets `servesUnlistedModel`: it also
+ * takes an ID its catalog does not list, provided no other catalog owns it —
+ * a `gpt-*` or `kimi-*` ID left over from another account must still heal to
+ * this provider's default rather than be sent somewhere that 404s it.
+ *
+ * @param provider - The provider that would serve the request
+ * @param model - A concrete model ID
+ * @returns Whether to send it, or undefined when the provider has no catalog
+ *   and the caller's own rule applies
+ */
+export function canProviderServeModel(
+  provider: AuthProviderId,
+  model: string,
+): boolean | undefined {
+  const catalog = PROVIDERS[provider].catalog
+  if (!catalog) {
+    return undefined
+  }
+  if (catalog.acceptsModel(model)) {
+    return true
+  }
+  if (catalog.wasRetiredModel?.(model) || !catalog.servesUnlistedModel) {
+    return false
+  }
+  return (
+    catalog.servesUnlistedModel(model) &&
+    !isModelOwnedByAnotherCatalog(model, provider)
   )
 }
 
@@ -313,6 +403,10 @@ export function resolveClaudeModelForProvider(
       return resolveClaudeModelForDeepSeek(model)
     case GROK_PROVIDER_ID:
       return resolveClaudeModelForGrok(model)
+    case OPENUNCENSORED_PROVIDER_ID:
+      return resolveModelForOpenUncensored(model, candidate =>
+        isModelOwnedByAnotherCatalog(candidate, OPENUNCENSORED_PROVIDER_ID),
+      )
     default: {
       const unhandled: never = provider
       void unhandled

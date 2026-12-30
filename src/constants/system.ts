@@ -58,7 +58,7 @@ function isAttributionHeaderEnabled(): boolean {
 
 // Backends that actually run Claude models and whose server validates the
 // cch/fingerprint scheme (see fingerprint.ts). Everything else — Codex, Grok,
-// DeepSeek, Kimi, Ollama — ignores the header outright, so sending it there
+// DeepSeek, Kimi, OpenUncensored, Ollama — ignores the header outright, so sending it there
 // buys nothing. For Ollama specifically it is actively harmful: this text is
 // not a real HTTP header, it is spliced into the system PROMPT (see below),
 // and the fingerprint third of it is derived from conversation content, so it

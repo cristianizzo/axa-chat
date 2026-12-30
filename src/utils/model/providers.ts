@@ -3,7 +3,7 @@ import { getProvider } from '../../config/providers/index.js'
 import { getActiveAuthProvider } from '../activeAuthProvider.js'
 import { isEnvTruthy } from '../envUtils.js'
 
-export type APIProvider = 'firstParty' | 'bedrock' | 'vertex' | 'foundry' | 'openai' | 'ollama' | 'deepseek' | 'kimi' | 'grok'
+export type APIProvider = 'firstParty' | 'bedrock' | 'vertex' | 'foundry' | 'openai' | 'ollama' | 'deepseek' | 'kimi' | 'grok' | 'openuncensored'
 
 /**
  * The API backend requests are served by.

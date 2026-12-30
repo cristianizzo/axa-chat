@@ -102,6 +102,18 @@ export function modelSupportsThinking(model: string): boolean {
   // launch DRI and research. This can greatly affect model quality and bashing.
   const canonical = getCanonicalName(model)
   const provider = getAPIProvider()
+  // OpenUncensored: every model, by request field rather than by model name.
+  // The endpoint takes Anthropic's `thinking` parameter and was measured
+  // returning streamed `thinking` blocks alongside tool calls for
+  // `{type: 'enabled', budget_tokens}` — on the DeepSeek model; Qwen accepted
+  // the same field and returned no block. Answering false would not turn
+  // reasoning off there — an absent field reasons invisibly and bills it — so
+  // the choice is between reasoning the user can see and toggle and reasoning
+  // they cannot. Whatever model was asked for, including a Claude alias, is
+  // rewritten to one of theirs before it is sent.
+  if (provider === 'openuncensored') {
+    return true
+  }
   // 1P and Foundry: all Claude 4+ models (including Haiku 4.5)
   if (provider === 'foundry' || provider === 'firstParty') {
     return !canonical.includes('claude-3-')

@@ -1,0 +1,614 @@
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+
+/**
+ * The OpenUncensored account: registration, model resolution, what reaches the
+ * wire, and what a turn is priced at.
+ *
+ * Every expected number that is not a plain constant is a measurement from the
+ * live endpoint (see config/openuncensored.ts), restated here rather than
+ * derived from the module under test, so an edit that drifts from what was
+ * measured fails.
+ *
+ * Hermetic in the same way as utils/model/requestCompat.test.ts: a throwaway
+ * CLAUDE_CONFIG_DIR and bare mode before anything that can read config or the
+ * keychain is evaluated, and every env key touched is restored — not deleted —
+ * in afterAll, because bun runs all test files in one process. No request
+ * leaves the machine: the client's innermost fetch is pointed at a local stub.
+ */
+const FILE_ENV_KEYS = [
+  'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_SIMPLE',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'USER_TYPE',
+]
+const ENV_BEFORE_FILE = Object.fromEntries(
+  FILE_ENV_KEYS.map(k => [k, process.env[k]]),
+)
+const HAD_MACRO = 'MACRO' in globalThis
+
+process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'axa-ou-'))
+process.env.CLAUDE_CODE_SIMPLE = '1'
+// Present on purpose: none of it may reach the stub.
+process.env.ANTHROPIC_API_KEY = 'sk-ant-test-not-a-key'
+process.env.ANTHROPIC_AUTH_TOKEN = 'anthropic-token-not-a-key'
+for (const k of [
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'USER_TYPE',
+]) {
+  delete process.env[k]
+}
+;(globalThis as { MACRO?: unknown }).MACRO ??= {
+  VERSION: '0.0.0-test',
+  BUILD_TIME: new Date().toISOString(),
+}
+
+const {
+  ALL_PROVIDERS,
+  PROVIDERS,
+  canProviderServeModel,
+  getCatalogContextWindowForModel,
+  getProvider,
+  getProviderModelCatalog,
+  getProviderModelCatalogForModel,
+  inferProviderFromCredentials,
+  isAuthProviderId,
+  isModelOwnedByACatalog,
+  resolveClaudeModelForProvider,
+  resolveProviderAlias,
+  API_KEY_PATTERN,
+} = await import('../../config/providers/index.js')
+const {
+  DEFAULT_OPENUNCENSORED_MODEL,
+  OPENUNCENSORED_BASE_URL,
+  OPENUNCENSORED_MODELS,
+  isClaudeModelId,
+  resolveModelForOpenUncensored,
+} = await import('../../config/openuncensored.js')
+const { KIMI_MODELS } = await import('../../config/kimi.js')
+const { GROK_MODELS } = await import('../../config/grok.js')
+const { DEEPSEEK_MODELS } = await import('../../config/deepseek.js')
+const { DEFAULT_CODEX_MODEL } = await import('../../config/codex.js')
+const { setActiveAuthProviderForSession } = await import(
+  '../../utils/activeAuthProvider.js'
+)
+const { getGlobalConfig, saveGlobalConfig } = await import(
+  '../../utils/config.js'
+)
+const { getOpenUncensoredAuth, isOpenUncensoredSubscriber } = await import(
+  '../../utils/auth.js'
+)
+const { getAPIProvider } = await import('../../utils/model/providers.js')
+const {
+  getDefaultMainLoopModelSetting,
+  getDisplayModelForActiveProvider,
+  getSmallFastModel,
+  isServableByActiveProvider,
+} = await import('../../utils/model/model.js')
+const { getContextWindowForModel, getModelMaxOutputTokens } = await import(
+  '../../utils/context.js'
+)
+const { modelSupportsThinking } = await import('../../utils/thinking.js')
+const { calculateUSDCost } = await import('../../utils/modelCost.js')
+const { hasUnknownModelCost, resetCostState } = await import(
+  '../../bootstrap/state.js'
+)
+const { getAnthropicClient } = await import('./client.js')
+const { shapeOpenUncensoredBody } = await import('./openuncensored-fetch.js')
+
+const OU = 'openuncensored' as const
+const DEFAULT_ID = 'deepseek-v4.1-flash-1214-uncensored'
+// An ID the endpoint lists and the picker does not.
+const UNLISTED_ID = 'mythomax-l2-13b'
+// Shaped like a real key (`ou-` + 59), and not one.
+const TEST_KEY = `ou-${'t'.repeat(59)}`
+
+const realFetch = globalThis.fetch
+const configBefore = { ...getGlobalConfig() }
+const unknownCostBefore = hasUnknownModelCost()
+
+function useOpenUncensored(): void {
+  saveGlobalConfig(c => ({ ...c, openUncensoredAuth: { apiKey: TEST_KEY } }))
+  setActiveAuthProviderForSession(OU)
+}
+
+beforeEach(() => {
+  useOpenUncensored()
+})
+
+afterAll(() => {
+  globalThis.fetch = realFetch
+  saveGlobalConfig(c => {
+    const { openUncensoredAuth: _removed, ...rest } = c
+    return { ...rest, ...configBefore }
+  })
+  delete (getGlobalConfig() as { openUncensoredAuth?: unknown })
+    .openUncensoredAuth
+  if (configBefore.openUncensoredAuth) {
+    saveGlobalConfig(c => ({
+      ...c,
+      openUncensoredAuth: configBefore.openUncensoredAuth,
+    }))
+  }
+  setActiveAuthProviderForSession('anthropic')
+  if (!unknownCostBefore && hasUnknownModelCost()) resetCostState()
+  for (const [k, v] of Object.entries(ENV_BEFORE_FILE)) {
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+  if (!HAD_MACRO) delete (globalThis as { MACRO?: unknown }).MACRO
+})
+
+describe('registration', () => {
+  test('is in the registry under its own ID', () => {
+    expect(isAuthProviderId(OU)).toBe(true)
+    expect(PROVIDERS[OU].id).toBe(OU)
+    expect(ALL_PROVIDERS.filter(p => p.id === OU)).toHaveLength(1)
+    expect(getProvider(OU).apiProvider).toBe('openuncensored')
+    expect(getProvider(OU).label).toBe('OpenUncensored')
+  })
+
+  test('/switch-account resolves the ID and its aliases, case-insensitively', () => {
+    for (const arg of ['openuncensored', 'OpenUncensored', 'ou', ' uncensored ']) {
+      expect(resolveProviderAlias(arg)).toBe(OU)
+    }
+    // Control: no alias is loose enough to swallow another provider's name.
+    expect(resolveProviderAlias('kimi')).toBe('kimi')
+    expect(resolveProviderAlias('open')).toBeUndefined()
+  })
+
+  test('the login stores its key under its own config field and nothing else', () => {
+    const login = getProvider(OU).apiKeyLogin!
+    expect(API_KEY_PATTERN.test(TEST_KEY)).toBe(true)
+    const before = { kimiAuth: { apiKey: 'kimi-key' } } as never
+    const after = login.storeCredentials(before, TEST_KEY)
+    expect(after.openUncensoredAuth).toEqual({ apiKey: TEST_KEY })
+    expect(after.kimiAuth).toEqual({ apiKey: 'kimi-key' })
+    expect(getProvider(OU).hasCredentials(after)).toBe(true)
+    expect(getProvider(OU).hasCredentials(before)).toBe(false)
+    expect(inferProviderFromCredentials({ openUncensoredAuth: { apiKey: TEST_KEY } } as never)).toBe(OU)
+  })
+
+  test('logout drops that field and leaves the other accounts', () => {
+    const logout = getProvider(OU).logout
+    if (logout.kind !== 'configKey') throw new Error('expected configKey')
+    const cleared = logout.clearCredentials({
+      openUncensoredAuth: { apiKey: TEST_KEY },
+      kimiAuth: { apiKey: 'kimi-key' },
+    } as never)
+    expect('openUncensoredAuth' in cleared).toBe(false)
+    expect(cleared.kimiAuth).toEqual({ apiKey: 'kimi-key' })
+  })
+
+  test('the active account resolves to it once selected', () => {
+    expect(getAPIProvider()).toBe('openuncensored')
+    expect(getOpenUncensoredAuth()).toEqual({ apiKey: TEST_KEY })
+    expect(isOpenUncensoredSubscriber()).toBe(true)
+    setActiveAuthProviderForSession('kimi')
+    expect(isOpenUncensoredSubscriber()).toBe(false)
+  })
+
+  test('the catalog is the six picker models with the DeepSeek flash as default', () => {
+    const catalog = getProviderModelCatalog(OU)!
+    expect(catalog.models.map(m => m.id)).toEqual([
+      'deepseek-v4.1-flash-1214-uncensored',
+      'deepseek-v4.1-flash-1214-uncensored-thinking',
+      'glm-5.4-uncensored',
+      'kimi-k3.1-pro-uncensored',
+      'qwen4-35b-a3b-uncensored',
+      'qwen4-35b-a3b-uncensored-thinking',
+    ])
+    expect(catalog.defaultModel).toBe(DEFAULT_ID)
+    expect(DEFAULT_OPENUNCENSORED_MODEL).toBe(DEFAULT_ID)
+    expect(getDefaultMainLoopModelSetting()).toBe(DEFAULT_ID)
+    expect(getSmallFastModel()).toBe(DEFAULT_ID)
+    expect(catalog.supportsToolSearch).toBe(false)
+  })
+})
+
+describe('Claude IDs and aliases resolve to the default model', () => {
+  test.each([
+    'sonnet',
+    'opus',
+    'haiku',
+    'fable',
+    'mythos',
+    'best',
+    'opusplan',
+    'opus[1m]',
+    'Sonnet',
+    'claude-sonnet-4-5',
+    'claude-opus-5-6[1m]',
+    'claude-haiku-4-5-20251001',
+    'us.anthropic.claude-opus-4-6-v1:0',
+    'claude-3-5-haiku@20241022',
+    'arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-sonnet-4-6',
+  ])('%s', id => {
+    expect(isClaudeModelId(id)).toBe(true)
+    expect(resolveClaudeModelForProvider(id, OU)).toBe(DEFAULT_ID)
+  })
+
+  test('an empty model is the default too', () => {
+    expect(resolveModelForOpenUncensored(undefined)).toBe(DEFAULT_ID)
+    expect(resolveModelForOpenUncensored('')).toBe(DEFAULT_ID)
+  })
+
+  test('decided by whose the ID is, not by a family-name substring', () => {
+    // `mythos` and `opus` are tiers; IDs that merely contain them are not.
+    for (const id of ['mythomax-l2-13b', 'mythos-rp-7b', 'magnum-opus-12b']) {
+      expect(isClaudeModelId(id)).toBe(false)
+      expect(resolveClaudeModelForProvider(id, OU)).toBe(id)
+    }
+  })
+
+  test('the account pill shows what will be served', () => {
+    expect(getDisplayModelForActiveProvider('claude-sonnet-4-5')).toBe(DEFAULT_ID)
+    expect(getDisplayModelForActiveProvider(UNLISTED_ID)).toBe(UNLISTED_ID)
+  })
+})
+
+describe('other IDs pass through unchanged', () => {
+  test.each(OPENUNCENSORED_MODELS.map(m => m.id))('catalog member %s', id => {
+    expect(resolveClaudeModelForProvider(id, OU)).toBe(id)
+    expect(canProviderServeModel(OU, id)).toBe(true)
+    expect(isServableByActiveProvider(id)).toBe(true)
+  })
+
+  test.each([
+    UNLISTED_ID,
+    'llama-4-70b-abliterated',
+    'Some/Org-Model:free',
+    'deepseek-v4.1-flash-1214-uncensored-v2',
+  ])('unlisted %s', id => {
+    expect(resolveClaudeModelForProvider(id, OU)).toBe(id)
+    expect(canProviderServeModel(OU, id)).toBe(true)
+    expect(isServableByActiveProvider(id)).toBe(true)
+  })
+
+  test("another account's model is not presumed theirs", () => {
+    const foreign = [
+      KIMI_MODELS[0].id,
+      GROK_MODELS[0].id,
+      DEEPSEEK_MODELS[0].id,
+      DEFAULT_CODEX_MODEL,
+      // Retired by Kimi: owned, though no longer served by anyone.
+      'moonshot-v1-8k',
+    ]
+    for (const id of foreign) {
+      expect(isModelOwnedByACatalog(id)).toBe(true)
+      expect(canProviderServeModel(OU, id)).toBe(false)
+      expect(isServableByActiveProvider(id)).toBe(false)
+      expect(resolveClaudeModelForProvider(id, OU)).toBe(DEFAULT_ID)
+    }
+  })
+
+  test('a Claude ID is not servable, so a pinned one heals to the default', () => {
+    expect(canProviderServeModel(OU, 'claude-sonnet-4-5')).toBe(false)
+    expect(isServableByActiveProvider('claude-sonnet-4-5')).toBe(false)
+    // Aliases always pass: each provider resolves them itself.
+    expect(isServableByActiveProvider('sonnet')).toBe(true)
+  })
+})
+
+describe('accepting unlisted IDs does not become a global ownership claim', () => {
+  test('no catalog claims an unlisted ID', () => {
+    expect(getProviderModelCatalog(OU)!.acceptsModel(UNLISTED_ID)).toBe(false)
+    expect(getProviderModelCatalogForModel(UNLISTED_ID)).toBeUndefined()
+    expect(isModelOwnedByACatalog(UNLISTED_ID)).toBe(false)
+    expect(getCatalogContextWindowForModel(UNLISTED_ID)).toBeUndefined()
+  })
+
+  test('an Anthropic session keeps a custom model ID, and refuses a catalog one', () => {
+    setActiveAuthProviderForSession('anthropic')
+    expect(isServableByActiveProvider('my-proxy-model')).toBe(true)
+    expect(isServableByActiveProvider(DEFAULT_ID)).toBe(false)
+  })
+
+  test('providers that list everything they serve are unchanged', () => {
+    for (const provider of ['kimi', 'grok', 'deepseek', 'openai-codex'] as const) {
+      expect(canProviderServeModel(provider, UNLISTED_ID)).toBe(false)
+      expect(canProviderServeModel(provider, DEFAULT_ID)).toBe(false)
+      const own = getProviderModelCatalog(provider)!.defaultModel
+      expect(canProviderServeModel(provider, own)).toBe(true)
+    }
+    // No catalog: the caller's own rule applies.
+    expect(canProviderServeModel('anthropic', UNLISTED_ID)).toBeUndefined()
+    expect(canProviderServeModel('ollama', UNLISTED_ID)).toBeUndefined()
+  })
+
+  test('a Kimi session does not adopt an OpenUncensored ID', () => {
+    setActiveAuthProviderForSession('kimi')
+    expect(isServableByActiveProvider(DEFAULT_ID)).toBe(false)
+    expect(isServableByActiveProvider(UNLISTED_ID)).toBe(false)
+  })
+})
+
+describe('limits', () => {
+  test('1M context for the catalog, 131,072 for GLM, the generic window for unlisted IDs', () => {
+    expect(getContextWindowForModel(DEFAULT_ID)).toBe(1_000_000)
+    expect(getContextWindowForModel('qwen4-35b-a3b-uncensored-thinking')).toBe(1_000_000)
+    expect(getContextWindowForModel('glm-5.4-uncensored')).toBe(131_072)
+    expect(getContextWindowForModel(UNLISTED_ID)).toBe(200_000)
+    // Control: another catalog's window is untouched by the per-model lookup.
+    expect(getContextWindowForModel(KIMI_MODELS[0].id)).toBe(
+      getProviderModelCatalog('kimi')!.contextWindow,
+    )
+  })
+
+  test('output tokens fit inside the smallest window', () => {
+    const limits = getModelMaxOutputTokens('glm-5.4-uncensored')
+    expect(limits).toEqual({ default: 32_000, upperLimit: 64_000 })
+    expect(limits.upperLimit).toBeLessThan(131_072)
+  })
+
+  test('thinking is offered for every model here, and for no fork provider besides', () => {
+    for (const id of [DEFAULT_ID, 'glm-5.4-uncensored', UNLISTED_ID, 'claude-sonnet-4-5']) {
+      expect(modelSupportsThinking(id)).toBe(true)
+    }
+    // Control: the same non-Claude ID under Kimi is still unsupported.
+    setActiveAuthProviderForSession('kimi')
+    expect(modelSupportsThinking(DEFAULT_ID)).toBe(false)
+  })
+})
+
+describe('request body shaping', () => {
+  test('a Claude ID becomes the default and an absent thinking field is disabled', () => {
+    expect(
+      shapeOpenUncensoredBody({ model: 'claude-haiku-4-5-20251001', max_tokens: 12 }),
+    ).toEqual({
+      model: DEFAULT_ID,
+      max_tokens: 12,
+      thinking: { type: 'disabled' },
+    })
+  })
+
+  test('a thinking field the caller set is left exactly as it was', () => {
+    const enabled = { type: 'enabled', budget_tokens: 31_999 }
+    const body = { model: DEFAULT_ID, thinking: enabled }
+    // Same object back: nothing to re-serialise.
+    expect(shapeOpenUncensoredBody(body)).toBe(body)
+    const disabled = { model: DEFAULT_ID, thinking: { type: 'disabled' } }
+    expect(shapeOpenUncensoredBody(disabled)).toBe(disabled)
+  })
+
+  test('does not mutate what it was given', () => {
+    const body = { model: 'sonnet' }
+    shapeOpenUncensoredBody(body)
+    expect(body).toEqual({ model: 'sonnet' })
+  })
+})
+
+describe('requests through the client builder', () => {
+  type Seen = {
+    method: string
+    path: string
+    search: string
+    headers: Headers
+    body: Record<string, unknown>
+  }
+
+  /**
+   * Runs `fn` with a stub standing in for api.openuncensored.com.
+   *
+   * The stub is reached by rewriting the host in the client's innermost fetch,
+   * so the SDK, the count-tokens shim and the shaping wrapper all run exactly
+   * as they do in a session, and the path the SDK built from the real base URL
+   * is the one asserted on.
+   */
+  async function withStub(
+    fn: (client: Awaited<ReturnType<typeof getAnthropicClient>>, seen: Seen[]) => Promise<void>,
+  ): Promise<void> {
+    const seen: Seen[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const url = new URL(req.url)
+        const body = (await req.json()) as Record<string, unknown>
+        seen.push({
+          method: req.method,
+          path: url.pathname,
+          search: url.search,
+          headers: req.headers,
+          body,
+        })
+        // The shape measured from the endpoint, `cost` included.
+        return Response.json({
+          id: 'msg_stub',
+          type: 'message',
+          role: 'assistant',
+          model: body.model,
+          content: [{ type: 'text', text: 'OK' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: {
+            input_tokens: 9,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            output_tokens: 2,
+            cost: 0.00000561,
+          },
+        })
+      },
+    })
+    const hostsRequested: string[] = []
+    try {
+      const client = await getAnthropicClient({
+        maxRetries: 0,
+        fetchOverride: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(input instanceof Request ? input.url : String(input))
+          hostsRequested.push(url.origin)
+          return realFetch(
+            `http://127.0.0.1:${server.port}${url.pathname}${url.search}`,
+            init,
+          )
+        }) as never,
+      })
+      await fn(client, seen)
+      // Every request the SDK made was addressed to the provider's own host.
+      for (const origin of hostsRequested) {
+        expect(origin).toBe(OPENUNCENSORED_BASE_URL)
+      }
+    } finally {
+      await server.stop(true)
+    }
+  }
+
+  const messages = [{ role: 'user' as const, content: 'Reply with exactly: OK' }]
+
+  test('POSTs to /v1/messages — not /v1/v1/messages — with the stored key as Bearer', async () => {
+    await withStub(async (client, seen) => {
+      const reply = await client.beta.messages.create({
+        model: DEFAULT_ID,
+        max_tokens: 12,
+        messages,
+      })
+      expect(reply.content).toEqual([{ type: 'text', text: 'OK' }] as never)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]!.method).toBe('POST')
+      expect(seen[0]!.path).toBe('/v1/messages')
+      expect(seen[0]!.headers.get('authorization')).toBe(`Bearer ${TEST_KEY}`)
+    })
+  })
+
+  test('no Anthropic credential from the environment goes with it', async () => {
+    expect(process.env.ANTHROPIC_API_KEY).toBe('sk-ant-test-not-a-key')
+    expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('anthropic-token-not-a-key')
+    await withStub(async (client, seen) => {
+      await client.beta.messages.create({ model: DEFAULT_ID, max_tokens: 12, messages })
+      const headers = seen[0]!.headers
+      expect(headers.get('x-api-key')).toBeNull()
+      const all = JSON.stringify([...headers.entries()])
+      expect(all).not.toContain('sk-ant-test-not-a-key')
+      expect(all).not.toContain('anthropic-token-not-a-key')
+    })
+  })
+
+  test('a Claude ID on the way out is replaced, and thinking is switched off explicitly', async () => {
+    await withStub(async (client, seen) => {
+      await client.beta.messages.create({
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: 12,
+        messages,
+      })
+      expect(seen[0]!.body.model).toBe(DEFAULT_ID)
+      expect(seen[0]!.body.thinking).toEqual({ type: 'disabled' })
+      // Everything else is the caller's, untouched.
+      expect(seen[0]!.body.max_tokens).toBe(12)
+      expect(seen[0]!.body.messages).toEqual(messages)
+    })
+  })
+
+  test('an unlisted ID and a caller-set thinking budget are sent as written', async () => {
+    await withStub(async (client, seen) => {
+      await client.beta.messages.create({
+        model: UNLISTED_ID,
+        max_tokens: 300,
+        thinking: { type: 'enabled', budget_tokens: 250 },
+        messages,
+      })
+      expect(seen[0]!.body.model).toBe(UNLISTED_ID)
+      expect(seen[0]!.body.thinking).toEqual({ type: 'enabled', budget_tokens: 250 })
+    })
+  })
+
+  test('count_tokens is answered locally and never reaches the endpoint', async () => {
+    await withStub(async (client, seen) => {
+      const counted = await client.beta.messages.countTokens({
+        model: DEFAULT_ID,
+        messages: [{ role: 'user', content: 'lorem ipsum dolor sit amet '.repeat(40) }],
+      })
+      expect(counted.input_tokens).toBeGreaterThan(0)
+      expect(seen).toHaveLength(0)
+    })
+  })
+
+  test('without a stored key the provider builds no client of its own', async () => {
+    saveGlobalConfig(c => ({ ...c, openUncensoredAuth: undefined }))
+    await withStub(async client => {
+      // The fallback is the default Anthropic client, which is what surfaces
+      // the auth error — it must not be pointed at the provider's host.
+      expect(String(client.baseURL)).not.toContain('openuncensored')
+    })
+  })
+})
+
+describe('cost', () => {
+  const usage = (
+    input: number,
+    output: number,
+    cacheRead = 0,
+    cacheWrite = 0,
+  ) =>
+    ({
+      input_tokens: input,
+      output_tokens: output,
+      cache_read_input_tokens: cacheRead,
+      cache_creation_input_tokens: cacheWrite,
+    }) as never
+
+  test('the default model at the rates the endpoint billed', () => {
+    // 32 input + 13 output tokens were billed $0.00002772.
+    expect(calculateUSDCost(DEFAULT_ID, usage(32, 13))).toBeCloseTo(0.00002772, 12)
+    // $0.33 and $1.32 per million.
+    expect(calculateUSDCost(DEFAULT_ID, usage(1_000_000, 0))).toBeCloseTo(0.33, 9)
+    expect(calculateUSDCost(DEFAULT_ID, usage(0, 1_000_000))).toBeCloseTo(1.32, 9)
+  })
+
+  test('cache reads at the measured $0.015 per million', () => {
+    // 256 cached tokens added $0.00000384 to a bill.
+    expect(calculateUSDCost(DEFAULT_ID, usage(0, 0, 256))).toBeCloseTo(0.00000384, 12)
+  })
+
+  test('a cache write, never observed, is priced as plain input', () => {
+    expect(calculateUSDCost(DEFAULT_ID, usage(0, 0, 0, 1_000_000))).toBeCloseTo(0.33, 9)
+  })
+
+  test('the -thinking ID bills the same', () => {
+    // 37 input + 20 output tokens were billed $0.00003861.
+    expect(
+      calculateUSDCost('deepseek-v4.1-flash-1214-uncensored-thinking', usage(37, 20)),
+    ).toBeCloseTo(0.00003861, 12)
+  })
+
+  test('priced models do not mark the session cost as unknown', () => {
+    resetCostState()
+    calculateUSDCost(DEFAULT_ID, usage(10, 10))
+    calculateUSDCost('deepseek-v4.1-flash-1214-uncensored-thinking', usage(10, 10))
+    expect(hasUnknownModelCost()).toBe(false)
+  })
+
+  test('a Claude alias is priced as the model that served it, not as Claude', () => {
+    resetCostState()
+    // Sonnet 4.5 is $3 per million input; the request went out as the default.
+    expect(calculateUSDCost('claude-sonnet-4-5', usage(1_000_000, 0))).toBeCloseTo(0.33, 9)
+    expect(hasUnknownModelCost()).toBe(false)
+    // Control: on an Anthropic account the same ID keeps Claude's price.
+    setActiveAuthProviderForSession('anthropic')
+    expect(calculateUSDCost('claude-sonnet-4-5', usage(1_000_000, 0))).toBeCloseTo(3, 9)
+  })
+
+  test.each([
+    'glm-5.4-uncensored',
+    'kimi-k3.1-pro-uncensored',
+    'qwen4-35b-a3b-uncensored',
+    'qwen4-35b-a3b-uncensored-thinking',
+    UNLISTED_ID,
+  ])('%s has no invented price and takes the unknown-cost path', id => {
+    resetCostState()
+    calculateUSDCost(id, usage(10, 10))
+    expect(hasUnknownModelCost()).toBe(true)
+  })
+})

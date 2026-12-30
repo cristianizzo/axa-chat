@@ -36,6 +36,9 @@ const SERVES_ANTHROPIC_MESSAGES_API: Record<APIProvider, boolean> = {
   deepseek: false,
   kimi: false,
   grok: false,
+  // Anthropic-shaped, but not serving Claude: the temperature and forced
+  // tool_choice rules are Claude's, and both were measured accepted here.
+  openuncensored: false,
 }
 
 function isAnthropicBackend(): boolean {

@@ -25,6 +25,10 @@ import { GROK_PROVIDER_ID } from 'src/config/grok.js'
 import { KIMI_BASE_URL, KIMI_PROVIDER_ID } from 'src/config/kimi.js'
 import { OLLAMA_PROVIDER_ID } from 'src/config/ollama.js'
 import {
+  OPENUNCENSORED_BASE_URL,
+  OPENUNCENSORED_PROVIDER_ID,
+} from 'src/config/openuncensored.js'
+import {
   ANTHROPIC_PROVIDER_ID,
   type AuthProviderId,
   getMaxConcurrentRequests,
@@ -35,6 +39,7 @@ import {
   getGrokAuth,
   getKimiAuth,
   getOllamaAuth,
+  getOpenUncensoredAuth,
 } from 'src/utils/auth.js'
 import { logForDebugging } from 'src/utils/debug.js'
 import { createCodexFetch } from './codex-fetch-adapter.js'
@@ -42,6 +47,7 @@ import { createCountTokensShim } from './count-tokens-shim.js'
 import { createDeepSeekFetch } from './deepseek-fetch-adapter.js'
 import { createGrokFetch } from './grok-fetch-adapter.js'
 import { createOllamaFetch } from './ollama-fetch-adapter.js'
+import { createOpenUncensoredFetch } from './openuncensored-fetch.js'
 import { limitRequestConcurrency } from './requestLimiter.js'
 
 type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -182,6 +188,30 @@ const PROVIDER_CLIENT_BUILDERS: Record<
       // api.x.ai. Mirror of DeepSeek's placeholder.
       apiKey: 'grok-placeholder',
       fetch: createGrokFetch(apiKey, base),
+    }
+  },
+
+  [OPENUNCENSORED_PROVIDER_ID]: base => {
+    const apiKey = getOpenUncensoredAuth()?.apiKey
+    if (!apiKey) {
+      return undefined
+    }
+    return {
+      // Bearer, as for Kimi. The endpoint was measured accepting either
+      // `x-api-key` or `Authorization: Bearer` on its own; Bearer is the one
+      // its OpenAI-shaped half shares. `apiKey: null` matters beyond tidiness:
+      // left undefined, the SDK would read ANTHROPIC_API_KEY from the
+      // environment and send an Anthropic credential to a third party.
+      apiKey: null,
+      authToken: apiKey,
+      // The bare host — the SDK appends `/v1/messages` itself.
+      baseURL: OPENUNCENSORED_BASE_URL,
+      // The endpoint does answer `/v1/messages/count_tokens`, but with an
+      // estimate no closer than the local one (6 against 32 billed, 73 against
+      // 299 with a tool defined, 2705 against 2431 for long text), so the shim
+      // is kept: same accuracy class, no round trip. Inside it, the wrapper
+      // that pins the model and the `thinking` field on real message requests.
+      fetch: createCountTokensShim(createOpenUncensoredFetch(base)),
     }
   },
 }

@@ -1537,6 +1537,42 @@ export function isGrokSubscriber(): boolean {
   return !!getGrokAuth()?.apiKey
 }
 
+// ── OpenUncensored API key storage ───────────────────────────────────────────
+// OpenUncensored credentials live in GlobalConfig alongside the other API-key
+// accounts, never in the keychain. The key goes to api.openuncensored.com as a
+// Bearer token and is never forwarded to Anthropic's servers — worth stating
+// for the same reason as Kimi: the endpoint is Anthropic-shaped, so the request
+// leaving here is one an Anthropic key would also have been valid for.
+
+export type OpenUncensoredAuth = {
+  apiKey: string
+}
+
+/**
+ * Retrieves the stored OpenUncensored API key from GlobalConfig.
+ * Returns null if no key has been stored.
+ */
+export function getOpenUncensoredAuth(): OpenUncensoredAuth | null {
+  const stored = getGlobalConfig().openUncensoredAuth
+  if (!stored?.apiKey) return null
+  return { apiKey: stored.apiKey }
+}
+
+/**
+ * Whether OpenUncensored is the active, usable provider.
+ *
+ * Same shape as {@link isKimiSubscriber}: the provider check keeps this false
+ * whenever some other account is active, and the stored-key check ensures we do
+ * not route to a backend we cannot authenticate to — e.g. after a logout
+ * cleared the key.
+ *
+ * @returns Whether OpenUncensored is the active, usable provider
+ */
+export function isOpenUncensoredSubscriber(): boolean {
+  if (getAPIProvider() !== 'openuncensored') return false
+  return !!getOpenUncensoredAuth()?.apiKey
+}
+
 
 let lastCredentialsMtimeMs = 0
 

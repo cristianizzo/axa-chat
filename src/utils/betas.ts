@@ -165,6 +165,7 @@ const SERVES_STRUCTURED_OUTPUTS: Record<APIProvider, boolean> = {
   deepseek: false,
   kimi: false,
   grok: false,
+  openuncensored: false,
 }
 
 /**

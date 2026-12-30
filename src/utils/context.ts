@@ -4,7 +4,10 @@ import { getGlobalConfig } from './config.js'
 import { isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
-import { getProviderModelCatalogForModel } from 'src/config/providers/index.js'
+import {
+  getCatalogContextWindowForModel,
+  getProviderModelCatalogForModel,
+} from 'src/config/providers/index.js'
 import { getModelDescriptor } from './model/registry.js'
 
 // Model context window size (200k tokens for all models right now)
@@ -91,9 +94,9 @@ export function getContextWindowForModel(
   // Catalog providers (Codex, DeepSeek, …) have no Anthropic capability entry,
   // so they would fall through to the 200k default and compact far too late.
   // Use the context window declared in the provider catalog.
-  const catalog = getProviderModelCatalogForModel(model)
-  if (catalog?.contextWindow) {
-    return catalog.contextWindow
+  const catalogWindow = getCatalogContextWindowForModel(model)
+  if (catalogWindow) {
+    return catalogWindow
   }
 
   const cap = getModelCapability(model)

@@ -26,8 +26,8 @@ const MODEL_KEYS = Object.keys(ALL_MODEL_CONFIGS) as ModelKey[]
 
 function getBuiltinModelStrings(provider: APIProvider): ModelStrings {
   // Providers without a column fall back to firstParty strings, which avoids an
-  // all-undefined map. Ollama serves native Anthropic IDs; DeepSeek and Kimi
-  // have their own catalogs and never reach the table for a real lookup.
+  // all-undefined map. Ollama serves native Anthropic IDs; DeepSeek, Kimi,
+  // Grok and OpenUncensored have their own catalogs and never reach the table for a real lookup.
   const column: ModelConfigProvider = hasModelConfigColumn(provider)
     ? provider
     : 'firstParty'
