@@ -20,6 +20,7 @@ import { join } from 'path'
  */
 const FILE_ENV_KEYS = [
   'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_TEST_FIXTURES_ROOT',
   'CLAUDE_CODE_SIMPLE',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
@@ -38,6 +39,13 @@ const HAD_MACRO = 'MACRO' in globalThis
 
 process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'axa-ou-'))
 process.env.CLAUDE_CODE_SIMPLE = '1'
+// Under NODE_ENV=test services/vcr.ts records every turn that goes through
+// queryModel to `fixtures/` and replays it on the next run instead of sending
+// it. Its default root is the working directory — the checkout. Pointed at a
+// fresh directory, nothing is written into the tree and nothing is replayed.
+process.env.CLAUDE_CODE_TEST_FIXTURES_ROOT = mkdtempSync(
+  join(tmpdir(), 'axa-ou-fixtures-'),
+)
 // Present on purpose: none of it may reach the stub.
 process.env.ANTHROPIC_API_KEY = 'sk-ant-test-not-a-key'
 process.env.ANTHROPIC_AUTH_TOKEN = 'anthropic-token-not-a-key'
@@ -109,9 +117,10 @@ const { calculateUSDCost, getServedModelForCost } = await import(
 const { stripForeignSignatureBlocks } = await import(
   '../../utils/foreignSignatures.js'
 )
-const { hasUnknownModelCost, resetCostState } = await import(
+const { getTotalCostUSD, hasUnknownModelCost, resetCostState } = await import(
   '../../bootstrap/state.js'
 )
+const { queryModelWithoutStreaming } = await import('./claude.js')
 const { getAnthropicClient } = await import('./client.js')
 const { shapeOpenUncensoredBody } = await import('./openuncensored-fetch.js')
 
@@ -768,5 +777,112 @@ describe('a transcript resumed under another backend', () => {
     } finally {
       delete process.env.ANTHROPIC_BASE_URL
     }
+  })
+})
+
+describe('cost of a turn, through the request path', () => {
+  /**
+   * One streamed turn through queryModel, answered by an in-memory SSE
+   * response that reports a million input tokens. `midStream` runs after
+   * message_start has been delivered and before the usage arrives.
+   */
+  async function costOfATurn(
+    model: string,
+    // Distinct per call: a recorded turn is keyed on its messages, and a
+    // repeat would be replayed from the recording without a request.
+    prompt: string,
+    midStream: () => void,
+  ) {
+    const events: [string, unknown][] = [
+      [
+        'message_start',
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            // As measured: no usage until message_delta.
+            usage: { input_tokens: 0, output_tokens: 0 },
+          },
+        },
+      ],
+      [
+        'content_block_start',
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      ],
+      [
+        'content_block_delta',
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+      ],
+      ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+      [
+        'message_delta',
+        {
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn', stop_sequence: null },
+          usage: { input_tokens: 1_000_000, output_tokens: 0 },
+        },
+      ],
+      ['message_stop', { type: 'message_stop' }],
+    ]
+    const sent: string[] = []
+    const encoder = new TextEncoder()
+    const before = getTotalCostUSD()
+    await queryModelWithoutStreaming({
+      messages: [
+        { type: 'user', uuid: 'u', message: { role: 'user', content: prompt } },
+      ] as never,
+      systemPrompt: [] as never,
+      thinkingConfig: { type: 'disabled' } as never,
+      tools: [],
+      signal: new AbortController().signal,
+      options: {
+        getToolPermissionContext: async () => ({}) as never,
+        model,
+        isNonInteractiveSession: true,
+        querySource: 'sdk' as never,
+        agents: [],
+        hasAppendSystemPrompt: false,
+        mcpTools: [],
+        fetchOverride: (async (_input: unknown, init?: RequestInit) => {
+          sent.push(JSON.parse(String(init?.body)).model)
+          let next = 0
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                if (next === events.length) return controller.close()
+                if (next === 1) midStream()
+                const [name, data] = events[next++]!
+                controller.enqueue(
+                  encoder.encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`),
+                )
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }) as never,
+      },
+    })
+    return { cost: getTotalCostUSD() - before, sent }
+  }
+
+  test('a Claude ID on this account is billed as the model that served it', async () => {
+    const { cost, sent } = await costOfATurn('claude-sonnet-4-5', 'first', () => {})
+    expect(sent).toEqual([DEFAULT_ID])
+    // $0.33 for a million input tokens, not Sonnet's $3.
+    expect(cost).toBeCloseTo(0.33, 9)
+  })
+
+  test('the account moving mid-stream does not reprice the response', async () => {
+    const { cost, sent } = await costOfATurn('claude-sonnet-4-5', 'second', () =>
+      setActiveAuthProviderForSession('anthropic'),
+    )
+    expect(sent).toEqual([DEFAULT_ID])
+    expect(cost).toBeCloseTo(0.33, 9)
   })
 })

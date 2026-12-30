@@ -2393,7 +2393,7 @@ async function* queryModel(
             }
 
             // Update cost
-            const costUSDForPart = calculateUSDCost(resolvedModel, usage)
+            const costUSDForPart = calculateUSDCost(servedModelForCost, usage)
             costUSD += addToTotalSessionCost(
               costUSDForPart,
               usage,
@@ -3071,7 +3071,7 @@ async function* queryModel(
       const fallbackUsage = fallbackMessage.message.usage
       usage = updateUsage(EMPTY_USAGE, fallbackUsage)
       stopReason = fallbackMessage.message.stop_reason
-      const fallbackCost = calculateUSDCost(resolvedModel, fallbackUsage)
+      const fallbackCost = calculateUSDCost(servedModelForCost, fallbackUsage)
       costUSD += addToTotalSessionCost(
         fallbackCost,
         fallbackUsage,
