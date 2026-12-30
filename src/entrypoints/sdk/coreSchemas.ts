@@ -1116,6 +1116,7 @@ export const AccountInfoSchema = lazySchema(() =>
           'deepseek',
           'kimi',
           'grok',
+          'openuncensored',
         ])
         .optional()
         .describe(

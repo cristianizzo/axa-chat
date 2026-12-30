@@ -18,6 +18,14 @@ export type ProviderModelCatalog = {
   models: readonly ProviderModelOption[]
   defaultModel: string
   contextWindow: number
+  /**
+   * Per-model exceptions to {@link contextWindow}, for a provider whose models
+   * do not all share one.
+   *
+   * Only IDs {@link acceptsModel} claims are ever looked up here, so an entry
+   * for anything else is dead.
+   */
+  contextWindowByModel?: Readonly<Record<string, number>>
   maxOutputTokens: { default: number; upperLimit: number }
   /**
    * Whether this provider can serve the given model ID *now*.
@@ -65,6 +73,26 @@ export type ProviderModelCatalog = {
    * are servable, so they belong in {@link acceptsModel} (see deepseek.ts).
    */
   wasRetiredModel?: (model: string) => boolean
+  /**
+   * For a provider whose model list is too large or too fluid to enumerate:
+   * whether an ID that {@link acceptsModel} does not claim may still be sent
+   * to it.
+   *
+   * Deliberately a second question rather than a looser `acceptsModel`.
+   * `acceptsModel` is read globally — `getProviderModelCatalogForModel` sizes
+   * the context window of *any* session's model from whichever catalog claims
+   * it, and `isModelOwnedByACatalog` is how an Anthropic session decides an ID
+   * is somebody else's. A catalog that answered yes to arbitrary strings there
+   * would hand its window to an Ollama model and take a custom proxy model
+   * away from Anthropic. This is read only where the question is already
+   * scoped to one provider — `canProviderServeModel` (./index.ts) — and that
+   * reader additionally refuses an ID another catalog owns, so the predicate
+   * here only has to rule out what no catalog lists (Claude IDs).
+   *
+   * An ID admitted this way gets no label, no catalog context window and no
+   * price: it is not in {@link models}, and nothing here pretends to know it.
+   */
+  servesUnlistedModel?: (model: string) => boolean
   /**
    * What this provider serves in place of Haiku for background work — session
    * titles, away summaries, WebFetch extraction, token estimation.

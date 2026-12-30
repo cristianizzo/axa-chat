@@ -426,9 +426,11 @@ flowchart TD
     E --> F1["Anthropic — native"]
     E --> F2["Codex / DeepSeek —<br/>translating fetch adapter"]
     E --> F3["Kimi / Ollama — baseURL<br/>+ count-tokens shim"]
+    E --> F4["OpenUncensored — baseURL<br/>+ count-tokens shim<br/>+ model/thinking wrapper"]
     F1 --> G["limitRequestConcurrency<br/>services/api/requestLimiter.ts"]
     F2 --> G
     F3 --> G
+    F4 --> G
     G --> H{"inFlight below<br/>maxConcurrent?"}
     H -->|no| H1["queue — never a<br/>self-inflicted 429"]
     H -->|yes| I["fetch → SSE"]
@@ -453,6 +455,15 @@ Three details that are load-bearing and non-obvious:
 3. **Codex and DeepSeek speak OpenAI SSE**, re-emitted as Anthropic SSE inside
    the fetch adapter (`codex-fetch-adapter.ts`), so everything above the
    client is provider-agnostic.
+4. **OpenUncensored is Anthropic-shaped but still wraps `fetch`.** Not to
+   translate — the body and the SSE stream pass through — but because two
+   request fields cannot be left as the caller wrote them
+   (`openuncensored-fetch.ts`): a Claude model ID is a 404 there and is swapped
+   for the catalog default, and an absent `thinking` field is sent as
+   `disabled`, since the endpoint otherwise reasons invisibly and bills it. Its
+   catalog is also the one that admits IDs it does not list
+   (`servesUnlistedModel`), a question `canProviderServeModel` asks of one
+   provider at a time; `acceptsModel` stays an exact, global ownership claim.
 
 ### Small fast model
 

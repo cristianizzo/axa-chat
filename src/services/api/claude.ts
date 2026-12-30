@@ -88,6 +88,7 @@ import {
   getCanonicalName,
   getDefaultOpusModel,
   getDefaultSonnetModel,
+  getDisplayModelForActiveProvider,
   getRefusalFallbackModel,
   getSmallFastModel,
   isNonCustomOpusModel,
@@ -181,7 +182,14 @@ import {
 import { returnValue } from 'src/utils/generators.js'
 import { headlessProfilerCheckpoint } from 'src/utils/headlessProfiler.js'
 import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js'
-import { calculateUSDCost } from 'src/utils/modelCost.js'
+import {
+  type AuthProviderId,
+  resolveClaudeModelForProvider,
+} from 'src/config/providers/index.js'
+import {
+  calculateUSDCost,
+  getServedModelForCost,
+} from 'src/utils/modelCost.js'
 import { endQueryProfile, queryCheckpoint } from 'src/utils/queryProfiler.js'
 import {
   modelSupportsAdaptiveThinking,
@@ -842,6 +850,12 @@ export async function* executeNonStreamingRequest(
     model: string
     fetchOverride?: Options['fetchOverride']
     source: string
+    /**
+     * Runs each time a client is built, not each attempt: the place to capture
+     * anything that must describe the account serving the request.
+     */
+    onClientCreate?: () => void
+    onServingAccount?: (account: AuthProviderId) => void
   },
   retryOptions: {
     model: string
@@ -863,13 +877,16 @@ export async function* executeNonStreamingRequest(
 ): AsyncGenerator<SystemAPIErrorMessage, BetaMessage> {
   const fallbackTimeoutMs = getNonstreamingFallbackTimeoutMs()
   const generator = withRetry(
-    () =>
-      getAnthropicClient({
+    () => {
+      clientOptions.onClientCreate?.()
+      return getAnthropicClient({
         maxRetries: 0,
         model: clientOptions.model,
         fetchOverride: clientOptions.fetchOverride,
         source: clientOptions.source,
-      }),
+        onServingAccount: clientOptions.onServingAccount,
+      })
+    },
     async (anthropic, attempt, context) => {
       const start = Date.now()
       const retryParams = paramsFromContext(context)
@@ -1576,6 +1593,24 @@ async function* queryModel(
   const startIncludingRetries = Date.now()
   let start = Date.now()
   let attemptNumber = 0
+  // What this request will be priced as, fixed when it is sent rather than
+  // read when the usage arrives: the active account can change in between.
+  // Captured where the client is built, and kept for as long as that client
+  // is: withRetry reuses it across ordinary 429/529 retries, so an attempt
+  // after an account switch is still served by the first account, and only a
+  // rebuilt client (401, stale connection) follows the new one. The account
+  // comes from the client factory's own choice, not from a second read of the
+  // active account: the factory awaits before choosing, and a read on either
+  // side of that can disagree with it.
+  let servedModelForCost = getServedModelForCost(resolvedModel)
+  const priceAsRequested = () => {
+    // A cloud backend serves the name as given, and the factory reports no
+    // account for one.
+    servedModelForCost = resolvedModel
+  }
+  const priceAsServedBy = (account: AuthProviderId) => {
+    servedModelForCost = resolveClaudeModelForProvider(resolvedModel, account)
+  }
   const attemptStartTimes: number[] = []
   let stream: Stream<BetaRawMessageStreamEvent> | undefined = undefined
   let streamRequestId: string | null | undefined = undefined
@@ -1676,7 +1711,15 @@ async function* queryModel(
     //   budget and adaptive is sent instead. Mythos Preview is always-on but
     //   accepts a budget, so the opt-out is honoured there.
     // Log when a user env var is overridden.
-    const alwaysOnCanonical = getCanonicalName(options.model)
+    // All of it is asked of the model that will serve the request, not the one
+    // that was asked for. They differ on an account that answers a Claude name
+    // with a model of its own: with `--model fable` there, the request goes to
+    // that account's default, which can have thinking switched off and has no
+    // adaptive mode — judged by the name, thinking: adaptive was sent however
+    // the user had configured it. Identity for an Anthropic account and for a
+    // cloud backend, where the constraints below are real.
+    const thinkingModel = getDisplayModelForActiveProvider(options.model)
+    const alwaysOnCanonical = getCanonicalName(thinkingModel)
     const isAlwaysOnThinking = isAlwaysOnThinkingModel(alwaysOnCanonical)
     const rejectsBudgetThinking = !acceptsBudgetThinking(alwaysOnCanonical)
     if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING)) {
@@ -1687,7 +1730,7 @@ async function* queryModel(
     if (
       rejectsBudgetThinking &&
       isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING) &&
-      modelSupportsAdaptiveThinking(options.model)
+      modelSupportsAdaptiveThinking(thinkingModel)
     ) {
       logForDebugging(
         `${alwaysOnCanonical} rejects budget thinking, so it requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.`,
@@ -1702,10 +1745,10 @@ async function* queryModel(
     // IMPORTANT: Do not change the adaptive-vs-budget thinking selection below
     // without notifying the model launch DRI and research. This is a sensitive
     // setting that can greatly affect model quality and bashing.
-    if (hasThinking && modelSupportsThinking(options.model)) {
+    if (hasThinking && modelSupportsThinking(thinkingModel)) {
       if (
         (rejectsBudgetThinking || !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)) &&
-        modelSupportsAdaptiveThinking(options.model)
+        modelSupportsAdaptiveThinking(thinkingModel)
       ) {
         // For models that support adaptive thinking, always use adaptive
         // thinking without a budget.
@@ -1715,7 +1758,7 @@ async function* queryModel(
       } else {
         // For models that do not support adaptive thinking, use the default
         // thinking budget unless explicitly specified.
-        let thinkingBudget = getMaxThinkingTokensForModel(options.model)
+        let thinkingBudget = getMaxThinkingTokensForModel(thinkingModel)
         if (
           thinkingConfig.type === 'enabled' &&
           thinkingConfig.budgetTokens !== undefined
@@ -1911,13 +1954,16 @@ async function* queryModel(
   try {
     queryCheckpoint('query_client_creation_start')
     const generator = withRetry(
-      () =>
-        getAnthropicClient({
+      () => {
+        priceAsRequested()
+        return getAnthropicClient({
           maxRetries: 0, // Disabled auto-retry in favor of manual implementation
           model: options.model,
           fetchOverride: options.fetchOverride,
           source: options.querySource,
-        }),
+          onServingAccount: priceAsServedBy,
+        })
+      },
       async (anthropic, attempt, context) => {
         attemptNumber = attempt
         isFastModeRequest = context.fastMode ?? false
@@ -2384,7 +2430,7 @@ async function* queryModel(
             }
 
             // Update cost
-            const costUSDForPart = calculateUSDCost(resolvedModel, usage)
+            const costUSDForPart = calculateUSDCost(servedModelForCost, usage)
             costUSD += addToTotalSessionCost(
               costUSDForPart,
               usage,
@@ -2720,7 +2766,12 @@ async function* queryModel(
           : 'other') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
       const result = yield* executeNonStreamingRequest(
-        { model: options.model, source: options.querySource },
+        {
+          model: options.model,
+          source: options.querySource,
+          onClientCreate: priceAsRequested,
+          onServingAccount: priceAsServedBy,
+        },
         {
           model: options.model,
           fallbackModel: options.fallbackModel,
@@ -2855,7 +2906,12 @@ async function* queryModel(
       try {
         // Fall back to non-streaming mode
         const result = yield* executeNonStreamingRequest(
-          { model: options.model, source: options.querySource },
+          {
+            model: options.model,
+            source: options.querySource,
+            onClientCreate: priceAsRequested,
+            onServingAccount: priceAsServedBy,
+          },
           {
             model: options.model,
             fallbackModel: options.fallbackModel,
@@ -3060,7 +3116,7 @@ async function* queryModel(
       const fallbackUsage = fallbackMessage.message.usage
       usage = updateUsage(EMPTY_USAGE, fallbackUsage)
       stopReason = fallbackMessage.message.stop_reason
-      const fallbackCost = calculateUSDCost(resolvedModel, fallbackUsage)
+      const fallbackCost = calculateUSDCost(servedModelForCost, fallbackUsage)
       costUSD += addToTotalSessionCost(
         fallbackCost,
         fallbackUsage,

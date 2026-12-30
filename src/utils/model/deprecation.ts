@@ -24,9 +24,9 @@ type DeprecationEntry = {
   /**
    * Retirement dates by provider (null = not deprecated for that provider).
    *
-   * The fork-only providers (openai, ollama, deepseek, kimi, grok) never serve
-   * Anthropic models, so they are null in every entry below — but they must
-   * still be listed, because getDeprecatedModelInfo indexes this record with
+   * The fork-only providers (openai, ollama, deepseek, kimi, grok,
+   * openuncensored) never serve Anthropic models, so they are null in every
+   * entry below — but they must still be listed, because getDeprecatedModelInfo indexes this record with
    * whatever getAPIProvider() returns.
    */
   retirementDates: Record<APIProvider, string | null>
@@ -50,6 +50,7 @@ const DEPRECATED_MODELS: Record<string, DeprecationEntry> = {
       deepseek: null,
       kimi: null,
       grok: null,
+      openuncensored: null,
     },
   },
   'claude-3-7-sonnet': {
@@ -64,6 +65,7 @@ const DEPRECATED_MODELS: Record<string, DeprecationEntry> = {
       deepseek: null,
       kimi: null,
       grok: null,
+      openuncensored: null,
     },
   },
   'claude-3-5-haiku': {
@@ -78,6 +80,7 @@ const DEPRECATED_MODELS: Record<string, DeprecationEntry> = {
       deepseek: null,
       kimi: null,
       grok: null,
+      openuncensored: null,
     },
   },
 }

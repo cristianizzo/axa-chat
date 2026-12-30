@@ -411,7 +411,7 @@ function OAuthStatusMessage(t0) {
   switch (oauthStatus.state) {
     case "idle":
       {
-        const t1 = startingMessage ? startingMessage : "Sign in with a Claude subscription or Anthropic Console account, an OpenAI Codex account, a local/self-hosted Ollama model, or a DeepSeek or Kimi API key.";
+        const t1 = startingMessage ? startingMessage : "Sign in with a Claude subscription or Anthropic Console account, an OpenAI Codex account, a local/self-hosted Ollama model, or a DeepSeek, Kimi, Grok or OpenUncensored API key.";
         let t2;
         if ($[0] !== t1) {
           t2 = <Text bold={true}>{t1}</Text>;

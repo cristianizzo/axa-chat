@@ -4776,6 +4776,26 @@ function isThinkingBlock(
 }
 
 /**
+ * A `thinking` block with no signature on it.
+ *
+ * An Anthropic backend signs every thinking block it returns; the endpoints
+ * that hand back Anthropic-shaped thinking without being Anthropic (the Ollama
+ * adapter, OpenUncensored) leave the field empty or absent. So this is a mark
+ * of origin that survives on the block itself, which matters when the
+ * message's recorded model says nothing — an ID no catalog owns.
+ *
+ * `redacted_thinking` is not matched: it has no `signature` field by design,
+ * only an opaque `data` payload.
+ */
+function isUnsignedThinkingBlock(
+  block: ContentBlockParam | ContentBlock | BetaContentBlock,
+): boolean {
+  if (block.type !== 'thinking') return false
+  const signature = (block as { signature?: unknown }).signature
+  return typeof signature !== 'string' || signature === ''
+}
+
+/**
  * Filter trailing thinking blocks from the last message if it's an assistant message.
  * The API doesn't allow assistant messages to end with thinking/redacted_thinking blocks.
  */
@@ -5078,21 +5098,24 @@ export function stripSignatureBlocks(messages: Message[]): Message[] {
  * building on. That module is the only caller; it supplies the predicate and
  * is what the request path and `/context` both go through.
  *
- * @param shouldStrip - Called per assistant message; true to strip its blocks
+ * @param shouldStrip - Called per assistant message; true to strip its
+ * blocks, `'unsigned'` to strip only {@link isUnsignedThinkingBlock} ones
  */
 export function stripSignatureBlocksWhere<T extends Message>(
   messages: T[],
-  shouldStrip: (message: AssistantMessage) => boolean,
+  shouldStrip: (message: AssistantMessage) => boolean | 'unsigned',
 ): T[] {
   let changed = false
   const result = messages.map(msg => {
     if (msg.type !== 'assistant') return msg
-    if (!shouldStrip(msg)) return msg
+    const scope = shouldStrip(msg)
+    if (!scope) return msg
 
     const content = msg.message.content
     if (!Array.isArray(content)) return msg
 
     const filtered = content.filter(block => {
+      if (scope === 'unsigned') return !isUnsignedThinkingBlock(block)
       if (isThinkingBlock(block)) return false
       if (feature('CONNECTOR_TEXT')) {
         if (isConnectorTextBlock(block)) return false

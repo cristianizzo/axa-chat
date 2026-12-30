@@ -5,11 +5,12 @@ import {
 import type { ModelName } from './model.js'
 import type { APIProvider } from './providers.js'
 
-// Ollama, DeepSeek, Kimi and Grok have no column in the builtin config table —
-// they don't use the Anthropic model ID rewriting scheme. getBuiltinModelStrings
-// falls back to firstParty for Ollama; DeepSeek, Kimi and Grok use their own
-// catalogs entirely. Note this is not about the request shape: Kimi speaks
-// Anthropic and still belongs here, because the table maps one Claude model
+// Ollama, DeepSeek, Kimi, Grok and OpenUncensored have no column in the builtin
+// config table — they don't use the Anthropic model ID rewriting scheme.
+// getBuiltinModelStrings falls back to firstParty for Ollama; the others use
+// their own catalogs entirely. Note this is not about the request shape: Kimi
+// and OpenUncensored speak Anthropic and still belong here, because the table
+// maps one Claude model
 // across backends and there is no Kimi model that is Claude Sonnet 4.5 under
 // another name. Grok's translating fetch adapter rewrites any inbound `claude-*`
 // id to grok-4.6, so there is no Grok column to keep in sync either.
@@ -22,6 +23,7 @@ const PROVIDERS_WITHOUT_MODEL_CONFIG = [
   'deepseek',
   'kimi',
   'grok',
+  'openuncensored',
 ] as const satisfies readonly APIProvider[]
 
 /** A provider that is a column in {@link ModelConfig}. */

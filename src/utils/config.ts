@@ -327,6 +327,15 @@ export type GlobalConfig = {
   grokAuth?: {
     apiKey: string
   }
+  /**
+   * OpenUncensored API key credentials, stored separately from every other
+   * account's. The key is sent as a Bearer token to api.openuncensored.com and
+   * is never forwarded to Anthropic's servers. No OAuth flow — the user pastes
+   * the key at login.
+   */
+  openUncensoredAuth?: {
+    apiKey: string
+  }
 
   /**
    * Per-account model memory, keyed by auth provider id. Each account (Anthropic,

@@ -15,6 +15,10 @@ import {
   refreshAndGetAwsCredentials,
   refreshGcpCredentialsIfNeeded,
 } from 'src/utils/auth.js'
+import {
+  ANTHROPIC_PROVIDER_ID,
+  type AuthProviderId,
+} from 'src/config/providers/index.js'
 import { getActiveAuthProvider } from 'src/utils/activeAuthProvider.js'
 import { getUserAgent } from 'src/utils/http.js'
 import { getSmallFastModel } from 'src/utils/model/model.js'
@@ -98,29 +102,42 @@ export async function getAnthropicClient({
   model,
   fetchOverride,
   source,
+  onServingAccount,
 }: {
   apiKey?: string
   maxRetries: number
   model?: string
   fetchOverride?: ClientOptions['fetch']
   source?: string
+  /**
+   * Told which account's adapter this client was built with, at the moment it
+   * is chosen. Not called when a cloud backend (Bedrock, Vertex, Foundry)
+   * serves instead. A caller that needs to know who will answer — to price the
+   * response, say — must learn it here rather than read the active account
+   * itself: this function awaits before choosing, and the account can move in
+   * that gap.
+   */
+  onServingAccount?: (account: AuthProviderId) => void
 }): Promise<Anthropic> {
   const containerId = process.env.CLAUDE_CODE_CONTAINER_ID
   const remoteSessionId = process.env.CLAUDE_CODE_REMOTE_SESSION_ID
   const clientApp = process.env.CLAUDE_AGENT_SDK_CLIENT_APP
   const customHeaders = getCustomHeaders()
-  const defaultHeaders: { [key: string]: string } = {
+  // `custom` is a parameter so the non-Anthropic-host branch below can build
+  // the same set without ANTHROPIC_CUSTOM_HEADERS — see headersForThirdPartyHost.
+  const buildHeaders = (custom: Record<string, string>) => ({
     'x-app': 'cli',
     'User-Agent': getUserAgent(),
     'X-Claude-Code-Session-Id': getSessionId(),
-    ...customHeaders,
+    ...custom,
     ...(containerId ? { 'x-claude-remote-container-id': containerId } : {}),
     ...(remoteSessionId
       ? { 'x-claude-remote-session-id': remoteSessionId }
       : {}),
     // SDK consumers can identify their app/library for backend analytics
     ...(clientApp ? { 'x-client-app': clientApp } : {}),
-  }
+  })
+  const defaultHeaders: { [key: string]: string } = buildHeaders(customHeaders)
 
   // Log API client configuration for HFI debugging
   logForDebugging(
@@ -308,21 +325,27 @@ export async function getAnthropicClient({
   // Reached only when no cloud override is set, since the Bedrock, Vertex and
   // Foundry branches above have already returned — so the logged-in account is
   // what serves requests and its adapter is the right one to install.
-  const providerConfig = buildProviderClientConfig(
-    getActiveAuthProvider(),
-    resolvedFetch,
-  )
+  const account = getActiveAuthProvider()
+  const providerConfig = buildProviderClientConfig(account, resolvedFetch)
+  // No config means the default Anthropic client below, whatever the account.
+  onServingAccount?.(providerConfig ? account : ANTHROPIC_PROVIDER_ID)
   if (providerConfig) {
     const providerClientConfig: ConstructorParameters<typeof Anthropic>[0] = {
       apiKey: providerConfig.apiKey,
       ...(providerConfig.authToken && { authToken: providerConfig.authToken }),
       ...(providerConfig.baseURL && { baseURL: providerConfig.baseURL }),
       ...ARGS,
-      // A provider that moves the SDK off Anthropic's host must not be sent the
-      // Anthropic credential configureApiKeyHeaders may have put in
-      // Authorization — see ProviderClientConfig.baseURL.
+      // A provider that moves the SDK off Anthropic's host must not be sent
+      // anything that was addressed to Anthropic: neither the credential
+      // configureApiKeyHeaders may have put in Authorization, nor any line of
+      // ANTHROPIC_CUSTOM_HEADERS — see ProviderClientConfig.baseURL.
       ...(providerConfig.baseURL && {
-        defaultHeaders: withoutAuthorization(defaultHeaders),
+        defaultHeaders: headersForThirdPartyHost({
+          ...buildHeaders({}),
+          ...(additionalProtectionEnabled && {
+            'x-anthropic-additional-protection': 'true',
+          }),
+        }),
       }),
       fetch: providerConfig.fetch as unknown as typeof globalThis.fetch,
       ...(isDebugToStdErr() && { logger: createStderrLogger() }),
@@ -364,18 +387,44 @@ async function configureApiKeyHeaders(
 }
 
 /**
- * The headers minus `Authorization`, whatever case it arrived in.
- *
- * Case-insensitive because the name can come from ANTHROPIC_CUSTOM_HEADERS,
- * which is free-form user text — a `authorization: Bearer …` line there would
- * survive a plain `delete headers.Authorization` and still be sent.
+ * Header names that carry a credential, lower-cased. Matched without regard to
+ * case: HTTP header names are case-insensitive, and the names can come from
+ * ANTHROPIC_CUSTOM_HEADERS, which is free-form user text — an `X-Api-Key: …`
+ * or `authorization: Bearer …` line there would survive an exact-case delete
+ * and still be sent.
  */
-function withoutAuthorization(
+const CREDENTIAL_HEADER_NAMES = new Set([
+  'authorization',
+  'x-api-key',
+  'proxy-authorization',
+  'cookie',
+])
+
+/**
+ * The default headers for a client whose `baseURL` is not Anthropic's.
+ *
+ * Two layers, because the two sources fail differently:
+ *
+ * 1. The caller passes the built-in set only — built without
+ *    ANTHROPIC_CUSTOM_HEADERS, and never having been through
+ *    configureApiKeyHeaders. A denylist alone cannot do this job: the variable
+ *    is free-form, and a key for Anthropic or for a gateway in front of it can
+ *    sit under any name (`X-Api-Key`, `X-Gateway-Token`, `Cookie`, …). It is
+ *    also what the fetch-adapter providers already do — they build their own
+ *    headers for the third-party call and forward none of these.
+ * 2. Credential-bearing names are dropped here whatever their case, so a caller
+ *    that does pass the shared headers still cannot leak `Authorization` or
+ *    `x-api-key`.
+ *
+ * The provider's own credential is unaffected: the SDK sets it from
+ * `apiKey` / `authToken`, not from these headers.
+ */
+export function headersForThirdPartyHost(
   headers: Record<string, string>,
 ): Record<string, string> {
   return Object.fromEntries(
     Object.entries(headers).filter(
-      ([name]) => name.toLowerCase() !== 'authorization',
+      ([name]) => !CREDENTIAL_HEADER_NAMES.has(name.toLowerCase()),
     ),
   )
 }

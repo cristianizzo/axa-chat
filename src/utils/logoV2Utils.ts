@@ -7,6 +7,7 @@ import {
 import { CODEX_PROVIDER_ID } from '../config/codex.js'
 import { DEEPSEEK_PROVIDER_ID } from '../config/deepseek.js'
 import { GROK_PROVIDER_ID } from '../config/grok.js'
+import { OPENUNCENSORED_PROVIDER_ID } from '../config/openuncensored.js'
 import { KIMI_PROVIDER_ID } from '../config/kimi.js'
 import { OLLAMA_PROVIDER_ID } from '../config/ollama.js'
 import { stringWidth } from '../ink/stringWidth.js'
@@ -299,6 +300,8 @@ function getBillingTypeLabel(): string {
       return 'Moonshot API Usage'
     case GROK_PROVIDER_ID:
       return 'xAI API Usage'
+    case OPENUNCENSORED_PROVIDER_ID:
+      return 'OpenUncensored API Usage'
   }
   const unhandled: never = provider
   throw new Error(`Unhandled auth provider: ${String(unhandled)}`)

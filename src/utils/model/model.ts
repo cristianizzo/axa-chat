@@ -22,6 +22,7 @@ import {
 import { getAntModelOverrideConfig, resolveAntModel } from './antModels.js'
 import { findCodexModelId } from 'src/config/codex.js'
 import {
+  canProviderServeModel,
   getProviderModelCatalog,
   getProviderModelCatalogForModel,
   isModelOwnedByACatalog,
@@ -136,9 +137,10 @@ export function isServableByActiveProvider(model: string): boolean {
   }
   // For providers whose full catalog is registered, check the active provider's
   // catalog and reject models from other catalogs.
-  const activeCatalog = getProviderModelCatalog(getActiveAuthProvider())
-  if (activeCatalog) {
-    return activeCatalog.acceptsModel(model)
+  // (A catalog may also take IDs it does not list — canProviderServeModel.)
+  const servedByCatalog = canProviderServeModel(getActiveAuthProvider(), model)
+  if (servedByCatalog !== undefined) {
+    return servedByCatalog
   }
   // The active provider has no catalog — must be Anthropic/Ollama, which can
   // serve anything except what demonstrably belongs to a catalog provider.

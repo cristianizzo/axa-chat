@@ -15,7 +15,7 @@ import {
   type AuthProviderId,
   DEFAULT_AUTH_PROVIDER,
   getProvider,
-  getProviderModelCatalog,
+  canProviderServeModel,
   inferProviderFromCredentials,
   isAuthProviderId,
   isModelOwnedByACatalog,
@@ -42,9 +42,11 @@ function isModelServableByProvider(id: AuthProviderId, model: string): boolean {
   if (isModelAlias(model)) {
     return true
   }
-  const targetCatalog = getProviderModelCatalog(id)
-  if (targetCatalog) {
-    return targetCatalog.acceptsModel(model)
+  // Usually the catalog's own acceptsModel; wider for a provider that takes
+  // IDs it does not list.
+  const servedByCatalog = canProviderServeModel(id, model)
+  if (servedByCatalog !== undefined) {
+    return servedByCatalog
   }
   // No catalog of its own: it can serve anything except a model that
   // demonstrably belongs to another provider's catalog. A provider that pins

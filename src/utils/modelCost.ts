@@ -4,6 +4,7 @@ import { logEvent } from 'src/services/analytics/index.js'
 import { setHasUnknownModelCost } from '../bootstrap/state.js'
 import { isFastModeEnabled } from './fastMode.js'
 import { isCodexModelId } from 'src/config/codex.js'
+import { OPENUNCENSORED_MODEL_PRICING } from 'src/config/openuncensored.js'
 import {
   CLAUDE_3_5_HAIKU_CONFIG,
   CLAUDE_3_5_V2_SONNET_CONFIG,
@@ -17,6 +18,7 @@ import {
   firstPartyNameToCanonical,
   getCanonicalName,
   getDefaultMainLoopModelSetting,
+  getDisplayModelForActiveProvider,
   type ModelShortName,
 } from './model/model.js'
 import {
@@ -236,6 +238,23 @@ export const MODEL_COSTS: Record<ModelShortName, ModelCosts> = {
       d.pricingTier ? [[d.canonical, PRICING_TIER_COSTS[d.pricingTier]]] : [],
     ),
   ),
+  // OpenUncensored, for the models whose rates were read off real bills (see
+  // config/openuncensored.ts). No cache-write rate was ever observable, so a
+  // write is priced as the plain input it would otherwise have been. The
+  // catalog's other models are absent on purpose and take the unknown-model
+  // path. Keyed by the ID as served: these IDs have no canonical form.
+  ...Object.fromEntries(
+    Object.entries(OPENUNCENSORED_MODEL_PRICING).map(([id, price]) => [
+      id,
+      {
+        inputTokens: price.input,
+        outputTokens: price.output,
+        promptCacheWriteTokens: price.input,
+        promptCacheReadTokens: price.cacheRead,
+        webSearchRequests: 0,
+      } satisfies ModelCosts,
+    ]),
+  ),
 }
 
 /**
@@ -254,6 +273,35 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
   )
 }
 
+/**
+ * The model a request is about to be served by, for pricing it later.
+ *
+ * On a third-party account a Claude ID or alias (an agent's `model: sonnet`)
+ * is swapped for the provider's own model at the network boundary, and pricing
+ * the response as Sonnet would report many times what the account was billed.
+ * Identity for Anthropic and for the cloud backends.
+ *
+ * Call this when the request is sent and keep the answer; do not call it when
+ * the response arrives. It reads the active account, and that is shared
+ * config: `/switch-account` in this or any other window can move it while a
+ * response is still streaming, and the usage would then be priced as a model
+ * that never served it. {@link getModelCosts} deliberately takes the result
+ * rather than doing this itself.
+ *
+ * @param model - The model the request names, before provider translation
+ * @returns The ID to hand to {@link calculateUSDCost} for that request
+ */
+export function getServedModelForCost(model: string): string {
+  return getDisplayModelForActiveProvider(model)
+}
+
+/**
+ * Rates for a model ID. The ID is priced as given: it is never translated
+ * through the active account here, so a priced model gets the same answer
+ * whenever it is asked and whichever account is active by then. Pass the model
+ * that was served — see {@link getServedModelForCost}. (An ID with no price at
+ * all still falls back to the default model's rates and flags the session.)
+ */
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
   const shortName = getCanonicalName(model)
 

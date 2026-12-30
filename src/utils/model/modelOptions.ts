@@ -8,6 +8,7 @@ import {
   isCodexSubscriber,
   isDeepSeekSubscriber,
   isGrokSubscriber,
+  isOpenUncensoredSubscriber,
   isKimiSubscriber,
   isMaxSubscriber,
   isOllamaSubscriber,
@@ -430,7 +431,8 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
     return [getDefaultOptionForUser(fastMode)]
   }
 
-  // Codex, DeepSeek, Kimi and Grok: show only what their catalog declares.
+  // Codex, DeepSeek, Kimi, Grok and OpenUncensored: show only what their
+  // catalog declares.
   // Codex gets a "Default (recommended)" entry since it has a known preferred
   // model; the others show their models directly without a redundant default
   // alias.
@@ -438,7 +440,12 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
     return [getDefaultOptionForUser(), ...getCatalogModelOptions(getActiveAuthProvider())]
   }
 
-  if (isDeepSeekSubscriber() || isKimiSubscriber() || isGrokSubscriber()) {
+  if (
+    isDeepSeekSubscriber() ||
+    isKimiSubscriber() ||
+    isGrokSubscriber() ||
+    isOpenUncensoredSubscriber()
+  ) {
     return getCatalogModelOptions(getActiveAuthProvider())
   }
 
@@ -576,10 +583,33 @@ export function getModelOptions(fastMode = false): ModelOption[] {
 function getModelOptionsInternal(fastMode = false): ModelOption[] {
   const options = getModelOptionsBase(fastMode)
 
-  // Ollama, DeepSeek, Kimi and Grok serve only their provider-specific model
-  // lists. Skip Anthropic-specific augmentation and allowlist filtering below,
-  // which could otherwise add unservable Claude models to their pickers.
-  if (isOllamaSubscriber() || isDeepSeekSubscriber() || isKimiSubscriber() || isGrokSubscriber()) {
+  // Ollama, DeepSeek, Kimi, Grok and OpenUncensored serve only their
+  // provider-specific model lists. Skip Anthropic-specific augmentation and
+  // allowlist filtering below, which could otherwise add unservable Claude
+  // models to their pickers.
+  if (
+    isOllamaSubscriber() ||
+    isDeepSeekSubscriber() ||
+    isKimiSubscriber() ||
+    isGrokSubscriber() ||
+    isOpenUncensoredSubscriber()
+  ) {
+    // A provider that takes IDs beyond its catalog can be running one the
+    // picker does not list (`/model <id>`). Show it, or the picker opens with
+    // nothing selected and reads as if the choice had been lost.
+    const current = getUserSpecifiedModelSetting()
+    const catalog = getProviderModelCatalog(getActiveAuthProvider())
+    if (
+      typeof current === 'string' &&
+      catalog?.servesUnlistedModel?.(current) &&
+      !options.some(existing => existing.value === current)
+    ) {
+      options.push({
+        value: current,
+        label: current,
+        description: 'Custom model',
+      })
+    }
     return options
   }
 
