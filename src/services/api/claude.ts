@@ -183,6 +183,10 @@ import { returnValue } from 'src/utils/generators.js'
 import { headlessProfilerCheckpoint } from 'src/utils/headlessProfiler.js'
 import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js'
 import {
+  type AuthProviderId,
+  resolveClaudeModelForProvider,
+} from 'src/config/providers/index.js'
+import {
   calculateUSDCost,
   getServedModelForCost,
 } from 'src/utils/modelCost.js'
@@ -851,6 +855,7 @@ export async function* executeNonStreamingRequest(
      * anything that must describe the account serving the request.
      */
     onClientCreate?: () => void
+    onServingAccount?: (account: AuthProviderId) => void
   },
   retryOptions: {
     model: string
@@ -879,6 +884,7 @@ export async function* executeNonStreamingRequest(
         model: clientOptions.model,
         fetchOverride: clientOptions.fetchOverride,
         source: clientOptions.source,
+        onServingAccount: clientOptions.onServingAccount,
       })
     },
     async (anthropic, attempt, context) => {
@@ -1592,8 +1598,19 @@ async function* queryModel(
   // Captured where the client is built, and kept for as long as that client
   // is: withRetry reuses it across ordinary 429/529 retries, so an attempt
   // after an account switch is still served by the first account, and only a
-  // rebuilt client (401, stale connection) follows the new one.
+  // rebuilt client (401, stale connection) follows the new one. The account
+  // comes from the client factory's own choice, not from a second read of the
+  // active account: the factory awaits before choosing, and a read on either
+  // side of that can disagree with it.
   let servedModelForCost = getServedModelForCost(resolvedModel)
+  const priceAsRequested = () => {
+    // A cloud backend serves the name as given, and the factory reports no
+    // account for one.
+    servedModelForCost = resolvedModel
+  }
+  const priceAsServedBy = (account: AuthProviderId) => {
+    servedModelForCost = resolveClaudeModelForProvider(resolvedModel, account)
+  }
   const attemptStartTimes: number[] = []
   let stream: Stream<BetaRawMessageStreamEvent> | undefined = undefined
   let streamRequestId: string | null | undefined = undefined
@@ -1938,12 +1955,13 @@ async function* queryModel(
     queryCheckpoint('query_client_creation_start')
     const generator = withRetry(
       () => {
-        servedModelForCost = getServedModelForCost(resolvedModel)
+        priceAsRequested()
         return getAnthropicClient({
           maxRetries: 0, // Disabled auto-retry in favor of manual implementation
           model: options.model,
           fetchOverride: options.fetchOverride,
           source: options.querySource,
+          onServingAccount: priceAsServedBy,
         })
       },
       async (anthropic, attempt, context) => {
@@ -2751,9 +2769,8 @@ async function* queryModel(
         {
           model: options.model,
           source: options.querySource,
-          onClientCreate: () => {
-            servedModelForCost = getServedModelForCost(resolvedModel)
-          },
+          onClientCreate: priceAsRequested,
+          onServingAccount: priceAsServedBy,
         },
         {
           model: options.model,
@@ -2892,9 +2909,8 @@ async function* queryModel(
           {
             model: options.model,
             source: options.querySource,
-            onClientCreate: () => {
-              servedModelForCost = getServedModelForCost(resolvedModel)
-            },
+            onClientCreate: priceAsRequested,
+            onServingAccount: priceAsServedBy,
           },
           {
             model: options.model,

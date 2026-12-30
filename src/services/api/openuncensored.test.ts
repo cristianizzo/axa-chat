@@ -919,6 +919,35 @@ describe('cost of a turn, through the request path', () => {
     expect(sent).toEqual([DEFAULT_ID, DEFAULT_ID])
     expect(cost).toBeCloseTo(0.33, 9)
   })
+
+  test('the client factory reports the account it built from, not the one active when it was called', async () => {
+    // The factory awaits before it picks an adapter. Moving the account right
+    // after the call starts lands in that gap, so what was active at the call
+    // (this account) is not what the client talks to — and the price has to
+    // follow the client.
+    let reported: string | undefined
+    const building = getAnthropicClient({
+      maxRetries: 0,
+      onServingAccount: account => {
+        reported = account
+      },
+    })
+    setActiveAuthProviderForSession('anthropic')
+    const client = await building
+    expect(client.baseURL).not.toContain('openuncensored')
+    expect(reported).toBe('anthropic')
+
+    // Control: left alone, it is this account on both counts.
+    setActiveAuthProviderForSession(OU)
+    const own = await getAnthropicClient({
+      maxRetries: 0,
+      onServingAccount: account => {
+        reported = account
+      },
+    })
+    expect(own.baseURL).toContain('openuncensored')
+    expect(reported).toBe(OU)
+  })
 })
 
 describe('headers addressed to Anthropic, on a client that talks to another host', () => {

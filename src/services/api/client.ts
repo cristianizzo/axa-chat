@@ -15,6 +15,10 @@ import {
   refreshAndGetAwsCredentials,
   refreshGcpCredentialsIfNeeded,
 } from 'src/utils/auth.js'
+import {
+  ANTHROPIC_PROVIDER_ID,
+  type AuthProviderId,
+} from 'src/config/providers/index.js'
 import { getActiveAuthProvider } from 'src/utils/activeAuthProvider.js'
 import { getUserAgent } from 'src/utils/http.js'
 import { getSmallFastModel } from 'src/utils/model/model.js'
@@ -98,12 +102,22 @@ export async function getAnthropicClient({
   model,
   fetchOverride,
   source,
+  onServingAccount,
 }: {
   apiKey?: string
   maxRetries: number
   model?: string
   fetchOverride?: ClientOptions['fetch']
   source?: string
+  /**
+   * Told which account's adapter this client was built with, at the moment it
+   * is chosen. Not called when a cloud backend (Bedrock, Vertex, Foundry)
+   * serves instead. A caller that needs to know who will answer — to price the
+   * response, say — must learn it here rather than read the active account
+   * itself: this function awaits before choosing, and the account can move in
+   * that gap.
+   */
+  onServingAccount?: (account: AuthProviderId) => void
 }): Promise<Anthropic> {
   const containerId = process.env.CLAUDE_CODE_CONTAINER_ID
   const remoteSessionId = process.env.CLAUDE_CODE_REMOTE_SESSION_ID
@@ -311,10 +325,10 @@ export async function getAnthropicClient({
   // Reached only when no cloud override is set, since the Bedrock, Vertex and
   // Foundry branches above have already returned — so the logged-in account is
   // what serves requests and its adapter is the right one to install.
-  const providerConfig = buildProviderClientConfig(
-    getActiveAuthProvider(),
-    resolvedFetch,
-  )
+  const account = getActiveAuthProvider()
+  const providerConfig = buildProviderClientConfig(account, resolvedFetch)
+  // No config means the default Anthropic client below, whatever the account.
+  onServingAccount?.(providerConfig ? account : ANTHROPIC_PROVIDER_ID)
   if (providerConfig) {
     const providerClientConfig: ConstructorParameters<typeof Anthropic>[0] = {
       apiKey: providerConfig.apiKey,
