@@ -68,13 +68,18 @@ export type ProviderClientConfig = {
   /**
    * Set only when the SDK itself must talk to a non-Anthropic host.
    *
-   * Doubles as the signal to drop `Authorization` from the shared default
-   * headers: that header carries ANTHROPIC_AUTH_TOKEN or the apiKeyHelper's
-   * output, and `defaultHeaders` outrank the SDK's own auth, so leaving it
-   * would both break the request and hand a third party a key meant for
-   * Anthropic. Providers that intercept at the fetch layer instead leave this
-   * undefined — their `baseURL` stays Anthropic's, and requests they do not
-   * translate are supposed to carry that credential.
+   * Doubles as the signal that the shared default headers must not be sent as
+   * they are (`headersForThirdPartyHost` in client.ts). Two things in them are
+   * addressed to Anthropic. `Authorization` carries ANTHROPIC_AUTH_TOKEN or
+   * the apiKeyHelper's output, and `defaultHeaders` outrank the SDK's own
+   * auth, so leaving it would both break the request and hand a third party a
+   * key meant for Anthropic. And ANTHROPIC_CUSTOM_HEADERS is free-form: an
+   * `x-api-key` line, or a gateway token under any name, would go with every
+   * request. So such a client gets the built-in headers only. Providers that
+   * intercept at the fetch layer instead leave this undefined — their
+   * `baseURL` stays Anthropic's, requests they do not translate are supposed
+   * to carry those headers, and the ones they do translate get headers the
+   * adapter builds itself.
    */
   baseURL?: string
 

@@ -88,6 +88,7 @@ import {
   getCanonicalName,
   getDefaultOpusModel,
   getDefaultSonnetModel,
+  getDisplayModelForActiveProvider,
   getRefusalFallbackModel,
   getSmallFastModel,
   isNonCustomOpusModel,
@@ -1684,7 +1685,15 @@ async function* queryModel(
     //   budget and adaptive is sent instead. Mythos Preview is always-on but
     //   accepts a budget, so the opt-out is honoured there.
     // Log when a user env var is overridden.
-    const alwaysOnCanonical = getCanonicalName(options.model)
+    // All of it is asked of the model that will serve the request, not the one
+    // that was asked for. They differ on an account that answers a Claude name
+    // with a model of its own: with `--model fable` there, the request goes to
+    // that account's default, which can have thinking switched off and has no
+    // adaptive mode — judged by the name, thinking: adaptive was sent however
+    // the user had configured it. Identity for an Anthropic account and for a
+    // cloud backend, where the constraints below are real.
+    const thinkingModel = getDisplayModelForActiveProvider(options.model)
+    const alwaysOnCanonical = getCanonicalName(thinkingModel)
     const isAlwaysOnThinking = isAlwaysOnThinkingModel(alwaysOnCanonical)
     const rejectsBudgetThinking = !acceptsBudgetThinking(alwaysOnCanonical)
     if (isAlwaysOnThinking && isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING)) {
@@ -1695,7 +1704,7 @@ async function* queryModel(
     if (
       rejectsBudgetThinking &&
       isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING) &&
-      modelSupportsAdaptiveThinking(options.model)
+      modelSupportsAdaptiveThinking(thinkingModel)
     ) {
       logForDebugging(
         `${alwaysOnCanonical} rejects budget thinking, so it requires adaptive thinking. Ignoring CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING.`,
@@ -1710,10 +1719,10 @@ async function* queryModel(
     // IMPORTANT: Do not change the adaptive-vs-budget thinking selection below
     // without notifying the model launch DRI and research. This is a sensitive
     // setting that can greatly affect model quality and bashing.
-    if (hasThinking && modelSupportsThinking(options.model)) {
+    if (hasThinking && modelSupportsThinking(thinkingModel)) {
       if (
         (rejectsBudgetThinking || !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)) &&
-        modelSupportsAdaptiveThinking(options.model)
+        modelSupportsAdaptiveThinking(thinkingModel)
       ) {
         // For models that support adaptive thinking, always use adaptive
         // thinking without a budget.
@@ -1723,7 +1732,7 @@ async function* queryModel(
       } else {
         // For models that do not support adaptive thinking, use the default
         // thinking budget unless explicitly specified.
-        let thinkingBudget = getMaxThinkingTokensForModel(options.model)
+        let thinkingBudget = getMaxThinkingTokensForModel(thinkingModel)
         if (
           thinkingConfig.type === 'enabled' &&
           thinkingConfig.budgetTokens !== undefined

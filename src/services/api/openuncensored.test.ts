@@ -24,6 +24,9 @@ const FILE_ENV_KEYS = [
   'CLAUDE_CODE_SIMPLE',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'CLAUDE_CODE_DISABLE_THINKING',
+  'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_MODEL',
   'ANTHROPIC_SMALL_FAST_MODEL',
@@ -50,6 +53,9 @@ process.env.CLAUDE_CODE_TEST_FIXTURES_ROOT = mkdtempSync(
 process.env.ANTHROPIC_API_KEY = 'sk-ant-test-not-a-key'
 process.env.ANTHROPIC_AUTH_TOKEN = 'anthropic-token-not-a-key'
 for (const k of [
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'CLAUDE_CODE_DISABLE_THINKING',
+  'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_MODEL',
   'ANTHROPIC_SMALL_FAST_MODEL',
@@ -87,7 +93,7 @@ const {
   isClaudeModelId,
   resolveModelForOpenUncensored,
 } = await import('../../config/openuncensored.js')
-const { KIMI_MODELS } = await import('../../config/kimi.js')
+const { KIMI_BASE_URL, KIMI_MODELS } = await import('../../config/kimi.js')
 const { GROK_MODELS } = await import('../../config/grok.js')
 const { DEEPSEEK_MODELS } = await import('../../config/deepseek.js')
 const { DEFAULT_CODEX_MODEL } = await import('../../config/codex.js')
@@ -121,7 +127,9 @@ const { getTotalCostUSD, hasUnknownModelCost, resetCostState } = await import(
   '../../bootstrap/state.js'
 )
 const { queryModelWithoutStreaming } = await import('./claude.js')
-const { getAnthropicClient } = await import('./client.js')
+const { getAnthropicClient, headersForThirdPartyHost } = await import(
+  './client.js'
+)
 const { shapeOpenUncensoredBody } = await import('./openuncensored-fetch.js')
 
 const OU = 'openuncensored' as const
@@ -884,5 +892,253 @@ describe('cost of a turn, through the request path', () => {
     )
     expect(sent).toEqual([DEFAULT_ID])
     expect(cost).toBeCloseTo(0.33, 9)
+  })
+})
+
+describe('headers addressed to Anthropic, on a client that talks to another host', () => {
+  // Names in mixed case on purpose: the variable is free-form text.
+  const CUSTOM = [
+    'X-Api-Key: sk-ant-custom-not-a-key',
+    'authorization: Bearer custom-bearer-not-a-key',
+    'Proxy-Authorization: Basic custom-proxy-not-a-key',
+    'COOKIE: session=custom-cookie-not-a-key',
+    'X-Gateway-Token: custom-gateway-not-a-key',
+    'User-Agent: custom-agent',
+  ].join('\n')
+  const SECRETS = [
+    'sk-ant-custom-not-a-key',
+    'custom-bearer-not-a-key',
+    'custom-proxy-not-a-key',
+    'custom-cookie-not-a-key',
+    'custom-gateway-not-a-key',
+    'sk-ant-test-not-a-key',
+    'anthropic-token-not-a-key',
+  ]
+
+  /** One request through the real client; the headers and host it went out with. */
+  async function headersOfARequest(model: string) {
+    let headers: Headers | undefined
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        headers = req.headers
+        return Response.json({
+          id: 'msg_stub',
+          type: 'message',
+          role: 'assistant',
+          model,
+          content: [{ type: 'text', text: 'OK' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        })
+      },
+    })
+    const origins: string[] = []
+    process.env.ANTHROPIC_CUSTOM_HEADERS = CUSTOM
+    try {
+      const client = await getAnthropicClient({
+        maxRetries: 0,
+        fetchOverride: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(input instanceof Request ? input.url : String(input))
+          origins.push(url.origin)
+          return realFetch(`http://127.0.0.1:${server.port}${url.pathname}`, init)
+        }) as never,
+      })
+      await client.beta.messages.create({
+        model,
+        max_tokens: 12,
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+    } finally {
+      delete process.env.ANTHROPIC_CUSTOM_HEADERS
+      await server.stop(true)
+    }
+    return { headers: headers!, origins }
+  }
+
+  function expectNothingOfAnthropics(headers: Headers, ownKey: string): void {
+    // The provider's own key, and only that, is the credential.
+    expect(headers.get('authorization')).toBe(`Bearer ${ownKey}`)
+    expect(headers.get('x-api-key')).toBeNull()
+    expect(headers.get('proxy-authorization')).toBeNull()
+    expect(headers.get('cookie')).toBeNull()
+    expect(headers.get('x-gateway-token')).toBeNull()
+    expect(headers.get('user-agent')).not.toBe('custom-agent')
+    const all = JSON.stringify([...headers.entries()])
+    for (const secret of SECRETS) expect(all).not.toContain(secret)
+    // The built-in ones still go.
+    expect(headers.get('x-app')).toBe('cli')
+  }
+
+  test('OpenUncensored is sent none of ANTHROPIC_CUSTOM_HEADERS', async () => {
+    const { headers, origins } = await headersOfARequest(DEFAULT_ID)
+    expect(origins).toEqual([OPENUNCENSORED_BASE_URL])
+    expectNothingOfAnthropics(headers, TEST_KEY)
+  })
+
+  test('nor is Kimi, which is built the same way', async () => {
+    saveGlobalConfig(c => ({ ...c, kimiAuth: { apiKey: 'kimi-key-not-a-key' } }))
+    setActiveAuthProviderForSession('kimi')
+    try {
+      const { headers, origins } = await headersOfARequest(KIMI_MODELS[0]!.id)
+      expect(origins).toEqual([new URL(KIMI_BASE_URL).origin])
+      expectNothingOfAnthropics(headers, 'kimi-key-not-a-key')
+    } finally {
+      saveGlobalConfig(c => {
+        const { kimiAuth: _removed, ...rest } = c
+        return rest as typeof c
+      })
+    }
+  })
+
+  test('control: an Anthropic account still gets every one of them', async () => {
+    setActiveAuthProviderForSession('anthropic')
+    const { headers, origins } = await headersOfARequest('claude-sonnet-4-5')
+    expect(origins).toEqual(['https://api.anthropic.com'])
+    expect(headers.get('x-gateway-token')).toBe('custom-gateway-not-a-key')
+    expect(headers.get('cookie')).toBe('session=custom-cookie-not-a-key')
+    expect(headers.get('user-agent')).toBe('custom-agent')
+  })
+
+  test('the credential names are dropped in any case, whatever else is passed', () => {
+    expect(
+      headersForThirdPartyHost({
+        'x-app': 'cli',
+        Authorization: 'a',
+        'X-API-KEY': 'b',
+        'x-api-key': 'c',
+        'proxy-Authorization': 'd',
+        Cookie: 'e',
+      }),
+    ).toEqual({ 'x-app': 'cli' })
+  })
+})
+
+describe('thinking, decided for the model that serves the turn', () => {
+  // Always-on on Anthropic: `disabled` is a 400 there and a budget is too.
+  const ALWAYS_ON = 'claude-fable-5-1'
+
+  /** The `thinking` field one turn through queryModel went out with. */
+  async function thinkingSent(
+    model: string,
+    // Distinct per call — see costOfATurn.
+    prompt: string,
+    thinkingConfig: unknown,
+  ) {
+    const bodies: { model: string; thinking?: unknown }[] = []
+    const encoder = new TextEncoder()
+    const events: [string, unknown][] = [
+      [
+        'message_start',
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 0, output_tokens: 0 },
+          },
+        },
+      ],
+      [
+        'content_block_start',
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      ],
+      [
+        'content_block_delta',
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+      ],
+      ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+      [
+        'message_delta',
+        {
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn', stop_sequence: null },
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      ],
+      ['message_stop', { type: 'message_stop' }],
+    ]
+    await queryModelWithoutStreaming({
+      messages: [
+        { type: 'user', uuid: 'u', message: { role: 'user', content: prompt } },
+      ] as never,
+      systemPrompt: [] as never,
+      thinkingConfig: thinkingConfig as never,
+      tools: [],
+      signal: new AbortController().signal,
+      options: {
+        getToolPermissionContext: async () => ({}) as never,
+        model,
+        isNonInteractiveSession: true,
+        querySource: 'sdk' as never,
+        agents: [],
+        hasAppendSystemPrompt: false,
+        mcpTools: [],
+        fetchOverride: (async (_input: unknown, init?: RequestInit) => {
+          bodies.push(JSON.parse(String(init?.body)))
+          let next = 0
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                if (next === events.length) return controller.close()
+                const [name, data] = events[next++]!
+                controller.enqueue(
+                  encoder.encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`),
+                )
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }) as never,
+      },
+    })
+    expect(bodies).toHaveLength(1)
+    return bodies[0]!
+  }
+
+  test('thinking switched off stays off when the name asked for is an always-on Claude model', async () => {
+    const body = await thinkingSent(ALWAYS_ON, 'thinking-off', { type: 'disabled' })
+    expect(body.model).toBe(DEFAULT_ID)
+    // Not { type: 'adaptive' }: the model serving this is not the one named.
+    expect(body.thinking).toEqual({ type: 'disabled' })
+  })
+
+  test('CLAUDE_CODE_DISABLE_THINKING is honoured for the same request', async () => {
+    process.env.CLAUDE_CODE_DISABLE_THINKING = '1'
+    try {
+      const body = await thinkingSent(ALWAYS_ON, 'thinking-env-off', { type: 'adaptive' })
+      expect(body.model).toBe(DEFAULT_ID)
+      expect(body.thinking).toEqual({ type: 'disabled' })
+    } finally {
+      delete process.env.CLAUDE_CODE_DISABLE_THINKING
+    }
+  })
+
+  test('switched on, it goes as a budget — the form this endpoint was measured taking', async () => {
+    const body = await thinkingSent(ALWAYS_ON, 'thinking-on', {
+      type: 'enabled',
+      budgetTokens: 2_000,
+    })
+    expect(body.model).toBe(DEFAULT_ID)
+    expect(body.thinking).toEqual({ type: 'enabled', budget_tokens: 2_000 })
+  })
+
+  test('control: on an Anthropic account the same model keeps thinking on regardless', async () => {
+    setActiveAuthProviderForSession('anthropic')
+    process.env.CLAUDE_CODE_DISABLE_THINKING = '1'
+    try {
+      const body = await thinkingSent(ALWAYS_ON, 'thinking-anthropic', { type: 'disabled' })
+      expect(body.model).toBe(ALWAYS_ON)
+      expect(body.thinking).toEqual({ type: 'adaptive' })
+    } finally {
+      delete process.env.CLAUDE_CODE_DISABLE_THINKING
+    }
   })
 })
